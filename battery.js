@@ -1,4 +1,4 @@
-// 電池ラボの計算。KaedeSystem 本体の battery_cell_math.h と同じ式・同じ閾値
+// バッテリーラボの計算。KaedeSystem 本体の battery_cell_math.h と同じ式・同じ閾値
 // (25℃に直した内部抵抗・直しの傾き・直近5回の最小・ペアの候補)。
 // 記録 r = {no, dt:"YYYY-MM-DD HH:MM:SS", mah, ir(mΩ|null), tc(℃|null), why}
 (function (root) {

@@ -1,4 +1,4 @@
-// 電池ラボの計算のテスト。node --test test/battery.test.js
+// バッテリーラボの計算のテスト。node --test test/battery.test.js
 // 本体 test/battery_cell_math_test.cpp と同じ考え方(25±10℃・直近5回の最小・傾きは 0〜3)
 const test = require('node:test');
 const assert = require('node:assert/strict');

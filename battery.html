@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>電池ラボ | 電池の記録</title>
+<title>バッテリーラボ | 電池の記録</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@500;600;700&family=Noto+Sans+JP:wght@400;500;700&display=swap" rel="stylesheet">
@@ -69,7 +69,7 @@
 <div class="auth-overlay" id="auth-overlay">
   <div class="auth-box">
     <div class="eyebrow">MINI 4WD &nbsp;/&nbsp; BATTERY LOG</div>
-    <h1 class="auth-title">電池ラボ</h1>
+    <h1 class="auth-title">バッテリーラボ</h1>
     <p class="auth-sub">race_manager のマスターだけが見られます</p>
     <button type="button" class="auth-btn" id="auth-signin-btn">Googleでログイン</button>
     <div class="auth-error" id="auth-error"></div>
@@ -80,7 +80,7 @@
   <div class="head-row">
     <div>
       <div class="eyebrow">MINI 4WD &nbsp;/&nbsp; BATTERY LOG</div>
-      <h1>電池ラボ<span>満充電(1本)の記録</span></h1>
+      <h1>バッテリーラボ<span>満充電(1本)の記録</span></h1>
     </div>
     <div class="links"><a href="./">モーターラボへ</a></div>
   </div>
@@ -218,7 +218,7 @@ function renderDetail(slope) {
       <td class="num">${r.mah}</td><td>${esc(REASON[r.why] || r.why || '')}</td>
       <td><button class="btn del" data-act="del" data-sig="${esc(BL.recordSig(r))}">消す</button></td></tr>`;
   }
-  panel.innerHTML = h + '</tbody></table></div><p class="note">消した記録は電池ラボに二度と登録されません(本体の記録はそのまま)。</p>';
+  panel.innerHTML = h + '</tbody></table></div><p class="note">消した記録はバッテリーラボに二度と登録されません(本体の記録はそのまま)。</p>';
   panel.style.display = '';
 }
 
@@ -252,7 +252,7 @@ document.addEventListener('click', (e) => {
   }
   if (act === 'del') {
     const sig = btn.dataset.sig;
-    if (!confirm('この記録を消しますか？元に戻せません(電池ラボに二度と登録されません)。')) return;
+    if (!confirm('この記録を消しますか？元に戻せません(バッテリーラボに二度と登録されません)。')) return;
     update((p) => {
       p.recs = p.recs.filter((r) => BL.recordSig(r) !== sig);
       if (!p.deleted.includes(sig)) p.deleted.push(sig);
