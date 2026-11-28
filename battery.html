@@ -97,7 +97,7 @@
   <section class="panel">
     <h2>ペアの候補</h2>
     <div id="pairs"></div>
-    <p class="note">25℃に直した直近5回の最小で比べます(2回以上測った電池だけ)。差の小さい組から順に取ります。本体と同じ決め方です。</p>
+    <p class="note">25℃に直した直近5回の最小(ピークで止まった回)で比べます(2回以上測った電池だけ)。差の小さい組から順に取ります。本体と同じ決め方です。</p>
   </section>
 </main>
 
@@ -156,7 +156,7 @@ function render() {
     cellsEl.innerHTML = h + '</tbody></table></div>';
   }
   $('cells-note').textContent = `内部抵抗は電池の温度で 25℃に直した値です(直し ${slope.toFixed(2)} mΩ/℃${used ? `、記録 ${used} 回から` : '、仮の値'})。` +
-    '25±10℃ の外で測った回は比べません。「最初から」は最初の5回の最小からの変化(6回以上の電池だけ、+ は抵抗が増えた)。行を押すとグラフと記録を開きます。';
+    'ピークで止まった回だけを使い、25±10℃ の外で測った回は比べません(回数には数えます)。「最初から」は最初の5回の最小からの変化(6回以上の電池だけ、+ は抵抗が増えた)。行を押すとグラフと記録を開きます。';
   const ps = BL.pairs(sums);
   $('pairs').innerHTML = ps.length
     ? `<div class="pairs">${ps.map((p, i) => `<div class="pair">${i === 0 ? '<b>おすすめ</b> ' : ''}No.${p.a} と No.${p.b} <span class="num">差 ${fmt(p.diff)} mΩ</span></div>`).join('')}</div>`
@@ -213,7 +213,7 @@ function renderDetail(slope) {
     <div class="tbl-wrap"><table><thead><tr><th>日時</th><th>mΩ</th><th>温度 ℃</th><th>25℃ mΩ</th><th>mAh</th><th>止まり方</th><th></th></tr></thead><tbody>`;
   for (const r of [...recs].reverse()) {
     const v = BL.irAt25(r, slope);
-    const v25 = v === null ? (typeof r.ir === 'number' ? '<span class="note">25±10℃の外</span>' : '—') : fmt(v);
+    const v25 = v === null ? (typeof r.ir === 'number' ? '<span class="note">25±10℃の外</span>' : '—') : r.why === 'PEAK' ? fmt(v) : `<span class="note">${fmt(v)}(比べない)</span>`;
     h += `<tr><td class="num">${shortDt(r.dt)}</td><td class="num">${fmt(r.ir)}</td><td class="num">${fmt(r.tc)}</td><td class="num">${v25}</td>
       <td class="num">${r.mah}</td><td>${esc(REASON[r.why] || r.why || '')}</td>
       <td><button class="btn del" data-act="del" data-sig="${esc(BL.recordSig(r))}">消す</button></td></tr>`;

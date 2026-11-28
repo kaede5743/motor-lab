@@ -13,6 +13,8 @@
 
   const hasIr = (r) => typeof r.ir === 'number' && r.ir > 0;
   const hasTemp = (r) => typeof r.tc === 'number' && Number.isFinite(r.tc);
+  // ペア・劣化の値に使う回: ピークで止まった回だけ(電圧上限・伸びなくなったで止まった回は満充電になりきっていないことがある)
+  const peakStop = (r) => r.why === 'PEAK';
   const tempUsable = (r) => hasTemp(r) && hasIr(r) && Math.abs(r.tc - T_REF) <= T_WIN;
 
   // 記録 1つの 25℃の値。測れなかった回・25±10℃ の外は null。温度のない記録はそのままの値
@@ -27,7 +29,7 @@
   function tempSlope(recs) {
     const by = new Map();
     for (const r of recs) {
-      if (!tempUsable(r)) continue;
+      if (!peakStop(r) || !tempUsable(r)) continue;
       if (!by.has(r.no)) by.set(r.no, []);
       by.get(r.no).push(r);
     }
@@ -44,11 +46,12 @@
     return { slope: Math.min(SLOPE_MAX, Math.max(0, s)), used: cnt };
   }
 
-  // 新しい方から数えて、使える回(25℃の値がある回)のうち直近 IR_RECENT 回の最小
+  // 新しい方から数えて、使える回(ピークで止まり、25℃の値がある回)のうち直近 IR_RECENT 回の最小
   function bestOf(listNewestFirst, slope) {
     let best = null, k = 0;
     for (const r of listNewestFirst) {
       if (k >= IR_RECENT) break;
+      if (!peakStop(r)) continue;
       const v = irAt25(r, slope);
       if (v === null) continue;
       if (best === null || v < best) best = v;
@@ -101,7 +104,7 @@
     return `${r.dt}|${r.mah}|${ir}`;
   }
 
-  const api = { T_REF, T_WIN, SLOPE_DEF, IR_RECENT, irAt25, tempSlope, summarize, pairs, recordSig };
+  const api = { peakStop, T_REF, T_WIN, SLOPE_DEF, IR_RECENT, irAt25, tempSlope, summarize, pairs, recordSig };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.BatteryLab = api;
 })(typeof window !== 'undefined' ? window : this);

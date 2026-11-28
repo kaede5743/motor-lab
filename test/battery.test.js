@@ -61,3 +61,15 @@ test('recordSig: 受け口と同じ印', () => {
   assert.equal(recordSig(r(1, 28, 117.6)), '2026-11-28 10:00:00|300|117.6');
   assert.equal(recordSig(r(1, 28, null)), '2026-11-28 10:00:00|300|');
 });
+
+test('summarize・tempSlope: ピーク以外で止まった回は値に使わないが回数には数える', () => {
+  const v = (no, day, ir, why, tc = null) => ({ ...r(no, day, ir, tc), why });
+  const [a] = summarize([v(6, 1, 50, 'PEAK'), v(6, 2, 30, 'VMAX'), v(6, 3, 35, 'FLAT'), v(6, 4, 48, 'PEAK')], 0.5);
+  assert.equal(a.count, 4);
+  assert.equal(a.best, 48);
+  const [b] = summarize([v(8, 1, 40, 'VMAX')], 0.5);
+  assert.equal(b.best, null);
+  const recs = [];
+  for (const [no, base] of [[1, 40], [2, 60]]) for (const t of [18, 22, 26, 30]) recs.push(v(no, t, base - (t - 25), no === 1 ? 'VMAX' : 'PEAK', t));
+  assert.deepEqual(tempSlope(recs), { slope: SLOPE_DEF, used: 0 });
+});
