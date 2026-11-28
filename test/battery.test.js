@@ -2,7 +2,7 @@
 // 本体 test/battery_cell_math_test.cpp と同じ考え方(25±10℃・直近5回の最小・傾きは 0〜3)
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { irAt25, tempSlope, summarize, pairs, recordSig, SLOPE_DEF } = require('../battery.js');
+const { irAt25, tempSlope, summarize, pairs, recordSig, yearOfMemo, SLOPE_DEF } = require('../battery.js');
 
 const r = (no, day, ir, tc = null, mah = 300) => ({ no, dt: `2026-11-${String(day).padStart(2, '0')} 10:00:00`, mah, ir, tc, why: 'PEAK' });
 
@@ -72,4 +72,14 @@ test('summarize・tempSlope: ピーク以外で止まった回は値に使わな
   const recs = [];
   for (const [no, base] of [[1, 40], [2, 60]]) for (const t of [18, 22, 26, 30]) recs.push(v(no, t, base - (t - 25), no === 1 ? 'VMAX' : 'PEAK', t));
   assert.deepEqual(tempSlope(recs), { slope: SLOPE_DEF, used: 0 });
+});
+
+test('yearOfMemo・pairs(年あり): 同じ生産年どうしだけ、年なしは出さない(本体 test_pairs_year と同じ見本)', () => {
+  assert.equal(yearOfMemo('26-050C'), 26);
+  assert.equal(yearOfMemo('2026-050'), null);
+  const sums = [{ no: 1, count: 2, best: 40 }, { no: 2, count: 2, best: 41 }, { no: 3, count: 2, best: 42 },
+    { no: 4, count: 2, best: 43 }, { no: 5, count: 2, best: 50 }, { no: 6, count: 2, best: 40.5 }];
+  const p = pairs(sums, { 1: 26, 3: 26, 5: 26, 2: 25, 4: 25 });
+  assert.deepEqual(p.map((x) => [x.a, x.b]), [[2, 4], [1, 3]]);
+  assert.equal(pairs(sums).length, 3);
 });

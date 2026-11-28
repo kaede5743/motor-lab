@@ -80,14 +80,25 @@
   }
 
   // ペアの候補: 2回以上・値のある電池を値で並べ、隣どうしで差の小さい組から取る(本体と同じ)
-  function pairs(sums) {
-    const v = sums.filter((s) => s.count >= PAIR_MIN_COUNT && s.best !== null).sort((a, b) => a.best - b.best);
+  // メモの先頭「数字2桁-」を生産年として読む(例 "26-050C" → 26)。読めなければ null(受け口と同じ)
+  function yearOfMemo(memo) {
+    if (typeof memo !== 'string') return null;
+    const m = /^\s*(\d{2})-/.exec(memo);
+    return m ? Number(m[1]) : null;
+  }
+
+  // years = {番号: 年} を渡すと、年なしの電池を外し、同じ年どうしだけを組む(本体と同じ: 年 → 値の順に並べる)
+  function pairs(sums, years = null) {
+    const yr = (s) => (years ? (Number.isInteger(years[s.no]) ? years[s.no] : null) : 0);
+    const v = sums.filter((s) => s.count >= PAIR_MIN_COUNT && s.best !== null && yr(s) !== null)
+      .sort((a, b) => (yr(a) - yr(b)) || (a.best - b.best));
     const used = new Array(v.length).fill(false);
     const out = [];
     for (;;) {
       let bi = -1, bd = Infinity;
       for (let i = 0; i + 1 < v.length; i++) {
         if (used[i] || used[i + 1]) continue;
+        if (yr(v[i]) !== yr(v[i + 1])) continue;
         const d = v[i + 1].best - v[i].best;
         if (d < bd) { bd = d; bi = i; }
       }
@@ -104,7 +115,7 @@
     return `${r.dt}|${r.mah}|${ir}`;
   }
 
-  const api = { peakStop, T_REF, T_WIN, SLOPE_DEF, IR_RECENT, irAt25, tempSlope, summarize, pairs, recordSig };
+  const api = { yearOfMemo, peakStop, T_REF, T_WIN, SLOPE_DEF, IR_RECENT, irAt25, tempSlope, summarize, pairs, recordSig };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.BatteryLab = api;
 })(typeof window !== 'undefined' ? window : this);
