@@ -29,32 +29,53 @@ test('tempSlope: 0〜3 に収める', () => {
   assert.equal(tempSlope(recs).slope, 0);
 });
 
-test('summarize: 直近5回の最小・最初の5回の最小・変化(6回以上のときだけ)', () => {
+test('summarize: 比べる値は比べられる最新の回、劣化は最初の比べられる回との差(2回以上)', () => {
   const recs = [r(1, 1, 40), r(1, 2, 41), r(1, 3, 42), r(1, 4, 43), r(1, 5, 44), r(1, 6, 45), r(1, 7, 46), r(2, 1, 50)];
   const [a, b] = summarize(recs, 0.5);
   assert.equal(a.no, 1);
   assert.equal(a.count, 7);
-  assert.equal(a.best, 42);
+  assert.equal(a.val, 46);
   assert.equal(a.first, 40);
-  assert.equal(a.change, 2);
-  assert.equal(a.lastDt, '2026-11-07 10:00:00');
-  assert.equal(b.change, null);
+  assert.equal(a.change, 6);
+  assert.equal(a.valDt, '2026-11-07 10:00:00');
+  assert.equal(b.change, null);   // 比べられる回が 1回
+});
+
+test('summarize: 怪しい回(sus)は飛ばし、測るだけ(RE)は使う、比べられる回が無ければ val は null', () => {
+  const s = (o) => ({ ...r(3, 1, 50), ...o });
+  let [a] = summarize([s({ dt: '2026-11-01 10:00:00' }), s({ dt: '2026-11-02 10:00:00', ir: 90, sus: 1 })], 0.5);
+  assert.equal(a.val, 50); assert.equal(a.count, 2);
+  [a] = summarize([s({ dt: '2026-11-01 10:00:00' }), s({ dt: '2026-11-02 10:00:00', ir: 47, why: 'RE' })], 0.5);
+  assert.equal(a.val, 47);
+  [a] = summarize([s({ sus: 2 }), s({ dt: '2026-11-02 10:00:00', sus: 4 })], 0.5);
+  assert.equal(a.val, null);
+  assert.equal(pairs([a, { no: 4, count: 1, val: 50 }]).length, 0);
+});
+
+test('tempSlope: 怪しい回と、電池の中央値より 15mΩ 以上高い回は外す(本体 test_slope_skips_outliers と同じ見本)', () => {
+  const recs = [];
+  for (const [no, base] of [[1, 40], [2, 60]]) for (const t of [18, 22, 26, 30]) recs.push(r(no, t, base - 1.2 * (t - 25), t));
+  recs.push(r(1, 29, 70, 30));                    // 接触の悪かった回
+  recs.push({ ...r(2, 28, 20, 30), sus: 1 });     // 怪しい印の回
+  const s = tempSlope(recs);
+  assert.equal(s.used, 8);
+  assert.ok(Math.abs(s.slope - 1.2) < 0.01);
 });
 
 test('summarize: 使えない回は値に使わないが回数には数える', () => {
   const [a] = summarize([r(1, 1, 40, 25), r(1, 2, 30, 40), r(1, 3, null)], 0.5);
   assert.equal(a.count, 3);
-  assert.equal(a.best, 40);
+  assert.equal(a.val, 40);
 });
 
-test('pairs: 2回以上の電池を値で並べ、差の小さい組から取る', () => {
+test('pairs: 比べられる回のある電池を値で並べ、差の小さい組から取る', () => {
   const sums = [
-    { no: 1, count: 3, best: 40.2 }, { no: 2, count: 2, best: 55 }, { no: 3, count: 4, best: 42.1 },
-    { no: 7, count: 1, best: 42.5 }, { no: 8, count: 2, best: 56 },
+    { no: 1, count: 3, val: 40.2 }, { no: 2, count: 2, val: 55 }, { no: 3, count: 4, val: 42.1 },
+    { no: 7, count: 1, val: 42.5 }, { no: 8, count: 2, val: 56 },
   ];
   const p = pairs(sums);
-  assert.deepEqual(p.map((x) => [x.a, x.b]), [[2, 8], [1, 3]]);
-  assert.ok(Math.abs(p[0].diff - 1) < 1e-9);
+  assert.deepEqual(p.map((x) => [x.a, x.b]), [[3, 7], [2, 8]]);   // 1回だけの No.7 も組む(本体と同じ)
+  assert.ok(Math.abs(p[1].diff - 1) < 1e-9);
 });
 
 test('recordSig: 受け口と同じ印', () => {
@@ -66,9 +87,9 @@ test('summarize・tempSlope: ピーク以外で止まった回は値に使わな
   const v = (no, day, ir, why, tc = null) => ({ ...r(no, day, ir, tc), why });
   const [a] = summarize([v(6, 1, 50, 'PEAK'), v(6, 2, 30, 'VMAX'), v(6, 3, 35, 'FLAT'), v(6, 4, 48, 'PEAK')], 0.5);
   assert.equal(a.count, 4);
-  assert.equal(a.best, 48);
+  assert.equal(a.val, 48);
   const [b] = summarize([v(8, 1, 40, 'VMAX')], 0.5);
-  assert.equal(b.best, null);
+  assert.equal(b.val, null);
   const recs = [];
   for (const [no, base] of [[1, 40], [2, 60]]) for (const t of [18, 22, 26, 30]) recs.push(v(no, t, base - (t - 25), no === 1 ? 'VMAX' : 'PEAK', t));
   assert.deepEqual(tempSlope(recs), { slope: SLOPE_DEF, used: 0 });
@@ -77,8 +98,8 @@ test('summarize・tempSlope: ピーク以外で止まった回は値に使わな
 test('yearOfMemo・pairs(年あり): 同じ生産年どうしだけ、年なしは出さない(本体 test_pairs_year と同じ見本)', () => {
   assert.equal(yearOfMemo('26-050C'), 26);
   assert.equal(yearOfMemo('2026-050'), null);
-  const sums = [{ no: 1, count: 2, best: 40 }, { no: 2, count: 2, best: 41 }, { no: 3, count: 2, best: 42 },
-    { no: 4, count: 2, best: 43 }, { no: 5, count: 2, best: 50 }, { no: 6, count: 2, best: 40.5 }];
+  const sums = [{ no: 1, count: 2, val: 40 }, { no: 2, count: 2, val: 41 }, { no: 3, count: 2, val: 42 },
+    { no: 4, count: 2, val: 43 }, { no: 5, count: 2, val: 50 }, { no: 6, count: 2, val: 40.5 }];
   const p = pairs(sums, { 1: 26, 3: 26, 5: 26, 2: 25, 4: 25 });
   assert.deepEqual(p.map((x) => [x.a, x.b]), [[2, 4], [1, 3]]);
   assert.equal(pairs(sums).length, 3);
