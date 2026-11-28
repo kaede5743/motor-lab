@@ -93,6 +93,7 @@
     <h2>電池の一覧</h2>
     <div id="cells"></div>
     <p class="note" id="cells-note"></p>
+    <p class="note"><button class="btn del" data-act="clearAll">記録を全部消す(メモ・生産年は残す)</button></p>
   </section>
   <section class="panel">
     <h2>ペアの候補</h2>
@@ -243,6 +244,12 @@ document.addEventListener('click', (e) => {
   if (!btn) return;
   const act = btn.dataset.act;
   if (act === 'close') { selected = null; render(); }
+  if (act === 'clearAll') {
+    // 記録をすべて消して始め直す(メモ・生産年は残す)。本体の記録は本体で消す(消した記録の印は付けないので、同じ記録がまた届けば入る)
+    if (!confirm(`バッテリーラボの記録 ${data.recs.length} 件を全部消しますか？元に戻せません(メモ・生産年は残します)。`)) return;
+    selected = null;
+    update((p) => { p.recs = []; }, '記録を全部消しました');
+  }
   if (act === 'memo') {
     const no = selected, text = $('memo-input').value.trim().slice(0, 60);
     update((p) => { if (text) p.memos[no] = text; else delete p.memos[no]; }, 'メモを保存しました');
