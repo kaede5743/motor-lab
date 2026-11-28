@@ -147,16 +147,16 @@ function render() {
   if (!sums.length) {
     cellsEl.innerHTML = '<div class="empty">まだ記録がありません。スマホのページを本体とつなぐと、満充電(1本)の記録が送られてきます。</div>';
   } else {
-    let h = '<div class="tbl-wrap"><table><thead><tr><th>番号</th><th>回数</th><th>25℃ mΩ<br>(直近5回の最小)</th><th>最初から</th><th>最後の mAh</th><th>最後の日</th><th class="memo">メモ</th></tr></thead><tbody>';
+    let h = '<div class="tbl-wrap"><table><thead><tr><th>番号</th><th>回数</th><th>25℃ mΩ<br>(直近5回の最小)</th><th>劣化<br>(最初から)</th><th>最後の日</th><th class="memo">メモ</th></tr></thead><tbody>';
     for (const s of sums) {
       const ch = s.change === null ? '—' : `<span class="${s.change > 0.05 ? 'up' : s.change < -0.05 ? 'down' : ''}">${s.change > 0 ? '+' : ''}${fmt(s.change)}</span>`;
       h += `<tr class="cell-row" data-no="${s.no}"><td class="num"><b>No.${s.no}</b></td><td class="num">${s.count}</td><td class="num">${fmt(s.best)}</td>
-        <td class="num">${ch}</td><td class="num">${s.lastMah ?? '—'}</td><td class="num">${shortDt(s.lastDt)}</td><td class="memo">${esc(data.memos[s.no] || '')}</td></tr>`;
+        <td class="num">${ch}</td><td class="num">${shortDt(s.lastDt)}</td><td class="memo">${esc(data.memos[s.no] || '')}</td></tr>`;
     }
     cellsEl.innerHTML = h + '</tbody></table></div>';
   }
   $('cells-note').textContent = `内部抵抗は電池の温度で 25℃に直した値です(直し ${slope.toFixed(2)} mΩ/℃${used ? `、記録 ${used} 回から` : '、仮の値'})。` +
-    'ピークで止まった回だけを使い、25±10℃ の外で測った回は比べません(回数には数えます)。「最初から」は最初の5回の最小からの変化(6回以上の電池だけ、+ は抵抗が増えた)。行を押すとグラフと記録を開きます。';
+    'ピークで止まった回だけを使い、25±10℃ の外で測った回は比べません(回数には数えます)。「劣化(最初から)」は最初の5回の最小から今の値までの変化(6回以上の電池だけ、+ は抵抗が増えた = 劣化)。行を押すとグラフと記録を開きます。';
   const ps = BL.pairs(sums);
   $('pairs').innerHTML = ps.length
     ? `<div class="pairs">${ps.map((p, i) => `<div class="pair">${i === 0 ? '<b>おすすめ</b> ' : ''}No.${p.a} と No.${p.b} <span class="num">差 ${fmt(p.diff)} mΩ</span></div>`).join('')}</div>`
@@ -165,35 +165,25 @@ function render() {
 }
 
 function chartSvg(recs, slope) {
-  const pts = recs.map((r) => ({ t: Date.parse(r.dt.replace(' ', 'T')), ir: BL.irAt25(r, slope), mah: r.mah })).filter((p) => Number.isFinite(p.t));
-  if (pts.length < 2) return '<div class="empty">グラフは 2回以上の記録から出ます。</div>';
-  const W = 640, H = 220, L = 44, R = 44, T = 12, B = 26;
-  const t0 = pts[0].t, t1 = pts[pts.length - 1].t || t0 + 1, span = Math.max(1, t1 - t0);
+  // 内部抵抗(25℃)の線だけ。入った量 mAh は始めの残りの量で変わり、電池の良し悪しを表さないので描かない
+  const pts = recs.map((r) => ({ t: Date.parse(r.dt.replace(' ', 'T')), ir: r.why === 'PEAK' ? BL.irAt25(r, slope) : null }))
+    .filter((p) => Number.isFinite(p.t) && p.ir !== null);
+  if (pts.length < 2) return '<div class="empty">グラフは、比べられる回(ピークで止まり、25±10℃ で測った回)が 2回以上になると出ます。</div>';
+  const W = 640, H = 220, L = 44, R = 16, T = 12, B = 26;
+  const t0 = pts[0].t, t1 = pts[pts.length - 1].t, span = Math.max(1, t1 - t0);
   const x = (t) => L + ((t - t0) / span) * (W - L - R);
-  const range = (vals) => {
-    if (!vals.length) return null;
-    let lo = Math.min(...vals), hi = Math.max(...vals);
-    if (hi - lo < 1) { lo -= 0.5; hi += 0.5; }
-    const pad = (hi - lo) * 0.1;
-    return [lo - pad, hi + pad];
-  };
-  const irs = pts.filter((p) => p.ir !== null), mr = range(pts.map((p) => p.mah)), ir = range(irs.map((p) => p.ir));
-  const y = (v, r) => T + (1 - (v - r[0]) / (r[1] - r[0])) * (H - T - B);
-  const line = (list, f, r) => list.map((p, i) => `${i ? 'L' : 'M'}${x(p.t).toFixed(1)},${y(f(p), r).toFixed(1)}`).join('');
-  const dots = (list, f, r, c) => list.map((p) => `<circle cx="${x(p.t).toFixed(1)}" cy="${y(f(p), r).toFixed(1)}" r="3" fill="${c}"/>`).join('');
+  let lo = Math.min(...pts.map((p) => p.ir)), hi = Math.max(...pts.map((p) => p.ir));
+  if (hi - lo < 1) { lo -= 0.5; hi += 0.5; }
+  const pad = (hi - lo) * 0.1; lo -= pad; hi += pad;
+  const y = (v) => T + (1 - (v - lo) / (hi - lo)) * (H - T - B);
   let g = `<line x1="${L}" y1="${H - B}" x2="${W - R}" y2="${H - B}" stroke="var(--border)"/>`;
-  if (ir) {
-    g += `<text x="${L - 6}" y="${T + 10}" text-anchor="end">${ir[1].toFixed(0)}</text><text x="${L - 6}" y="${H - B}" text-anchor="end">${ir[0].toFixed(0)}</text>`;
-    if (irs.length >= 2) g += `<path d="${line(irs, (p) => p.ir, ir)}" fill="none" stroke="var(--yellow)" stroke-width="2"/>`;
-    g += dots(irs, (p) => p.ir, ir, 'var(--yellow)');
-  }
-  g += `<text x="${W - R + 6}" y="${T + 10}">${mr[1].toFixed(0)}</text><text x="${W - R + 6}" y="${H - B}">${mr[0].toFixed(0)}</text>`;
-  g += `<path d="${line(pts, (p) => p.mah, mr)}" fill="none" stroke="var(--blue)" stroke-width="2" stroke-dasharray="5 4"/>`;
-  g += dots(pts, (p) => p.mah, mr, 'var(--blue)');
+  g += `<text x="${L - 6}" y="${T + 10}" text-anchor="end">${hi.toFixed(0)}</text><text x="${L - 6}" y="${H - B}" text-anchor="end">${lo.toFixed(0)}</text>`;
+  g += `<path d="${pts.map((p, i) => `${i ? 'L' : 'M'}${x(p.t).toFixed(1)},${y(p.ir).toFixed(1)}`).join('')}" fill="none" stroke="var(--yellow)" stroke-width="2"/>`;
+  g += pts.map((p) => `<circle cx="${x(p.t).toFixed(1)}" cy="${y(p.ir).toFixed(1)}" r="3" fill="var(--yellow)"/>`).join('');
   const d = (t) => { const s = new Date(t + 9 * 3600e3).toISOString(); return `${s.slice(5, 7)}/${s.slice(8, 10)}`; };
   g += `<text x="${L}" y="${H - 8}">${d(t0)}</text><text x="${W - R}" y="${H - 8}" text-anchor="end">${d(t1)}</text>`;
-  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="内部抵抗と入った量の移り変わり">${g}</svg>
-    <div class="legend"><span><i style="background:var(--yellow)"></i>内部抵抗 25℃ mΩ(左)</span><span><i style="background:var(--blue)"></i>入った量 mAh(右)</span></div>`;
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="内部抵抗の移り変わり">${g}</svg>
+    <div class="legend"><span><i style="background:var(--yellow)"></i>内部抵抗 25℃ mΩ(比べられる回だけ)</span></div>`;
 }
 
 function renderDetail(slope) {
@@ -206,7 +196,7 @@ function renderDetail(slope) {
       <div class="stat"><div class="k">回数</div><div class="v num">${s.count}</div></div>
       <div class="stat"><div class="k">25℃ mΩ(直近5回の最小)</div><div class="v num">${fmt(s.best)}</div></div>
       <div class="stat"><div class="k">最初の5回の最小</div><div class="v num">${fmt(s.first)}</div></div>
-      <div class="stat"><div class="k">最後の mAh</div><div class="v num">${s.lastMah}</div></div>
+      <div class="stat"><div class="k">劣化(最初から)</div><div class="v num">${s.change === null ? '—' : `${s.change > 0 ? '+' : ''}${fmt(s.change)}`}</div></div>
     </div>
     <div class="memo-row"><input id="memo-input" maxlength="60" placeholder="メモ(銘柄・買った日など)" value="${esc(data.memos[selected] || '')}"><button class="btn" data-act="memo">保存</button></div>
     ${chartSvg(recs, slope)}
