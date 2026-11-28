@@ -97,7 +97,7 @@
   <section class="panel">
     <h2>ペアの候補</h2>
     <div id="pairs"></div>
-    <p class="note">25℃に直した直近5回の最小(ピークで止まった回)で比べます(2回以上測った電池だけ)。差の小さい組から順に取ります。本体と同じ決め方です。</p>
+    <p class="note">25℃に直した直近5回の最小(ピークで止まった回)で比べます(2回以上測った電池だけ)。差の小さい組から順に取ります。ペアは同じ生産年(メモの先頭「26-050C」の 26)どうしだけで、年を書いていない電池は出しません。本体と同じ決め方です。</p>
   </section>
 </main>
 
@@ -157,10 +157,12 @@ function render() {
   }
   $('cells-note').textContent = `内部抵抗は電池の温度で 25℃に直した値です(直し ${slope.toFixed(2)} mΩ/℃${used ? `、記録 ${used} 回から` : '、仮の値'})。` +
     'ピークで止まった回だけを使い、25±10℃ の外で測った回は比べません(回数には数えます)。「劣化(最初から)」は最初の5回の最小から今の値までの変化(6回以上の電池だけ、+ は抵抗が増えた = 劣化)。行を押すとグラフと記録を開きます。';
-  const ps = BL.pairs(sums);
+  const years = {};
+  for (const [no, memo] of Object.entries(data.memos)) { const y = BL.yearOfMemo(memo); if (y !== null) years[no] = y; }
+  const ps = BL.pairs(sums, years);
   $('pairs').innerHTML = ps.length
     ? `<div class="pairs">${ps.map((p, i) => `<div class="pair">${i === 0 ? '<b>おすすめ</b> ' : ''}No.${p.a} と No.${p.b} <span class="num">差 ${fmt(p.diff)} mΩ</span></div>`).join('')}</div>`
-    : '<div class="empty">2回以上測った電池が 2本そろうと出ます。</div>';
+    : '<div class="empty">同じ生産年で 2回以上測った電池が 2本そろうと出ます。年はメモの先頭に「26-」のように書きます。</div>';
   renderDetail(slope);
 }
 
@@ -260,7 +262,7 @@ function demoData() {
   days.slice(2).forEach((d, i) => add(3, d, 42 + i * 0.1, 26 - (i % 2) * 5, 305));
   add(7, '11-27', 117.6, 29.9, 54);
   add(7, '11-28', null, 31, 18, 'VMAX');
-  return { schema: 1, recs, memos: { 1: 'ハイパーダッシュ用 2025年購入', 3: '予備' }, deleted: [] };
+  return { schema: 1, recs, memos: { 1: '26-050C', 2: '25-050B', 3: '26-051A 予備', 7: '26-052A' }, deleted: [] };
 }
 
 /* ---------- ログイン(マスターだけ) ---------- */
