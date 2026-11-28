@@ -97,7 +97,7 @@
   <section class="panel">
     <h2>ペアの候補</h2>
     <div id="pairs"></div>
-    <p class="note">25℃に直した直近5回の最小(ピークで止まった回)で比べます(2回以上測った電池だけ)。差の小さい組から順に取ります。ペアは同じ生産年(メモの先頭「26-050C」の 26)どうしだけで、年を書いていない電池は出しません。本体と同じ決め方です。</p>
+    <p class="note">25℃に直した信頼できる最新の回(ピークか測るだけで、接触の疑いのない回)で比べます。差の小さい組から順に取ります。ペアは同じ生産年(メモの先頭「26-050C」の 26)どうしだけで、年を書いていない電池は出しません。本体と同じ決め方です。</p>
   </section>
 </main>
 
@@ -118,7 +118,10 @@ const firebaseConfig = {
 // ?demo=1(このパソコンで開いたときだけ): ログインせず見本の記録で表示する
 const DEMO = new URLSearchParams(location.search).get('demo') === '1' && ['localhost', '127.0.0.1'].includes(location.hostname);
 const BL = window.BatteryLab;
-const REASON = { PEAK: 'ピーク', VMAX: '電圧上限', FLAT: '伸びなくなった' };
+const REASON = { PEAK: 'ピーク', VMAX: '電圧上限', FLAT: '伸びなくなった', RE: '測るだけ' };
+// 怪しい印(本体の CELL_SUS_*)の理由
+const SUS = [[1, '上がり方が大きい'], [2, '乱れが多い'], [4, '前回より高い'], [8, '満充電の直後でない']];
+const susText = (v) => SUS.filter(([b]) => v & b).map(([, t]) => t).join('・');
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -147,30 +150,30 @@ function render() {
   if (!sums.length) {
     cellsEl.innerHTML = '<div class="empty">まだ記録がありません。スマホのページを本体とつなぐと、満充電(1本)の記録が送られてきます。</div>';
   } else {
-    let h = '<div class="tbl-wrap"><table><thead><tr><th>番号</th><th>回数</th><th>25℃ mΩ<br>(直近5回の最小)</th><th>劣化<br>(最初から)</th><th>最後の日</th><th class="memo">メモ</th></tr></thead><tbody>';
+    let h = '<div class="tbl-wrap"><table><thead><tr><th>番号</th><th>回数</th><th>25℃ mΩ<br>(最新)</th><th>その日</th><th>劣化<br>(最初から)</th><th>最後の日</th><th class="memo">メモ</th></tr></thead><tbody>';
     for (const s of sums) {
       const ch = s.change === null ? '—' : `<span class="${s.change > 0.05 ? 'up' : s.change < -0.05 ? 'down' : ''}">${s.change > 0 ? '+' : ''}${fmt(s.change)}</span>`;
-      h += `<tr class="cell-row" data-no="${s.no}"><td class="num"><b>No.${s.no}</b></td><td class="num">${s.count}</td><td class="num">${fmt(s.best)}</td>
+      h += `<tr class="cell-row" data-no="${s.no}"><td class="num"><b>No.${s.no}</b></td><td class="num">${s.count}</td><td class="num">${fmt(s.val)}</td><td class="num">${s.valDt ? shortDt(s.valDt).slice(5, 10) : '—'}</td>
         <td class="num">${ch}</td><td class="num">${shortDt(s.lastDt)}</td><td class="memo">${esc(data.memos[s.no] || '')}</td></tr>`;
     }
     cellsEl.innerHTML = h + '</tbody></table></div>';
   }
   $('cells-note').textContent = `内部抵抗は電池の温度で 25℃に直した値です(直し ${slope.toFixed(2)} mΩ/℃${used ? `、記録 ${used} 回から` : '、仮の値'})。` +
-    'ピークで止まった回だけを使い、25±10℃ の外で測った回は比べません(回数には数えます)。「劣化(最初から)」は最初の5回の最小から今の値までの変化(6回以上の電池だけ、+ は抵抗が増えた = 劣化)。行を押すとグラフと記録を開きます。';
+    '比べるのは信頼できる最新の回(ピークか測るだけで、接触の疑いのない回)。25±10℃ の外の回・接触の疑いの回は比べません(回数には数えます)。「劣化(最初から)」は信頼できる最初の回から最新の回までの変化(2回以上の電池だけ、+ は抵抗が増えた = 劣化)。行を押すとグラフと記録を開きます。';
   const years = {};
   for (const [no, memo] of Object.entries(data.memos)) { const y = BL.yearOfMemo(memo); if (y !== null) years[no] = y; }
   const ps = BL.pairs(sums, years);
   $('pairs').innerHTML = ps.length
     ? `<div class="pairs">${ps.map((p, i) => `<div class="pair">${i === 0 ? '<b>おすすめ</b> ' : ''}No.${p.a} と No.${p.b} <span class="num">差 ${fmt(p.diff)} mΩ</span></div>`).join('')}</div>`
-    : '<div class="empty">同じ生産年で 2回以上測った電池が 2本そろうと出ます。年はメモの先頭に「26-」のように書きます。</div>';
+    : '<div class="empty">同じ生産年で信頼できる記録のある電池が 2本そろうと出ます。年はメモの先頭に「26-」のように書きます。</div>';
   renderDetail(slope);
 }
 
 function chartSvg(recs, slope) {
   // 内部抵抗(25℃)の線だけ。入った量 mAh は始めの残りの量で変わり、電池の良し悪しを表さないので描かない
-  const pts = recs.map((r) => ({ t: Date.parse(r.dt.replace(' ', 'T')), ir: r.why === 'PEAK' ? BL.irAt25(r, slope) : null }))
+  const pts = recs.map((r) => ({ t: Date.parse(r.dt.replace(' ', 'T')), ir: BL.comparable(r) ? BL.irAt25(r, slope) : null }))
     .filter((p) => Number.isFinite(p.t) && p.ir !== null);
-  if (pts.length < 2) return '<div class="empty">グラフは、比べられる回(ピークで止まり、25±10℃ で測った回)が 2回以上になると出ます。</div>';
+  if (pts.length < 2) return '<div class="empty">グラフは、比べられる回(ピークか測るだけで接触の疑いがなく、25±10℃ で測った回)が 2回以上になると出ます。</div>';
   const W = 640, H = 220, L = 44, R = 16, T = 12, B = 26;
   const t0 = pts[0].t, t1 = pts[pts.length - 1].t, span = Math.max(1, t1 - t0);
   const x = (t) => L + ((t - t0) / span) * (W - L - R);
@@ -196,8 +199,8 @@ function renderDetail(slope) {
   let h = `<div class="detail-head"><h2>No.${selected}</h2><button class="btn" data-act="close">閉じる</button></div>
     <div class="stats">
       <div class="stat"><div class="k">回数</div><div class="v num">${s.count}</div></div>
-      <div class="stat"><div class="k">25℃ mΩ(直近5回の最小)</div><div class="v num">${fmt(s.best)}</div></div>
-      <div class="stat"><div class="k">最初の5回の最小</div><div class="v num">${fmt(s.first)}</div></div>
+      <div class="stat"><div class="k">25℃ mΩ(最新)</div><div class="v num">${fmt(s.val)}</div></div>
+      <div class="stat"><div class="k">最初の回</div><div class="v num">${fmt(s.first)}</div></div>
       <div class="stat"><div class="k">劣化(最初から)</div><div class="v num">${s.change === null ? '—' : `${s.change > 0 ? '+' : ''}${fmt(s.change)}`}</div></div>
     </div>
     <div class="memo-row"><input id="memo-input" maxlength="60" placeholder="メモ(銘柄・買った日など)" value="${esc(data.memos[selected] || '')}"><button class="btn" data-act="memo">保存</button></div>
@@ -205,9 +208,11 @@ function renderDetail(slope) {
     <div class="tbl-wrap"><table><thead><tr><th>日時</th><th>mΩ</th><th>温度 ℃</th><th>25℃ mΩ</th><th>mAh</th><th>止まり方</th><th></th></tr></thead><tbody>`;
   for (const r of [...recs].reverse()) {
     const v = BL.irAt25(r, slope);
-    const v25 = v === null ? (typeof r.ir === 'number' ? '<span class="note">25±10℃の外</span>' : '—') : r.why === 'PEAK' ? fmt(v) : `<span class="note">${fmt(v)}(比べない)</span>`;
+    const v25 = v === null ? (typeof r.ir === 'number' ? '<span class="note">25±10℃の外</span>' : '—')
+      : BL.comparable(r) ? fmt(v) : `<span class="note">${fmt(v)}(比べない)</span>`;
+    const sus = r.sus ? `<br><span class="note up">接触の疑い: ${esc(susText(r.sus))}</span>` : '';
     h += `<tr><td class="num">${shortDt(r.dt)}</td><td class="num">${fmt(r.ir)}</td><td class="num">${fmt(r.tc)}</td><td class="num">${v25}</td>
-      <td class="num">${r.mah}</td><td>${esc(REASON[r.why] || r.why || '')}</td>
+      <td class="num">${r.mah}</td><td>${esc(REASON[r.why] || r.why || '')}${sus}</td>
       <td><button class="btn del" data-act="del" data-sig="${esc(BL.recordSig(r))}">消す</button></td></tr>`;
   }
   panel.innerHTML = h + '</tbody></table></div><p class="note">消した記録はバッテリーラボに二度と登録されません(本体の記録はそのまま)。</p>';
@@ -260,7 +265,8 @@ function demoData() {
   days.forEach((d, i) => add(1, d, 40 + i * 0.4 - (i % 3) * 0.5, 22 + (i % 4) * 3, 310 - i * 2));
   days.slice(0, 6).forEach((d, i) => add(2, d, 55 + i * 0.2, 24 + (i % 3) * 4, 290 - i, i === 3 ? 'FLAT' : 'PEAK'));
   days.slice(2).forEach((d, i) => add(3, d, 42 + i * 0.1, 26 - (i % 2) * 5, 305));
-  add(7, '11-27', 117.6, 29.9, 54);
+  add(7, '11-27', 117.6, 29.9, 54); recs[recs.length - 1].sus = 1; recs[recs.length - 1].jm = 260;
+  add(7, '11-27', 84.0, 29.5, 0, 'RE');
   add(7, '11-28', null, 31, 18, 'VMAX');
   return { schema: 1, recs, memos: { 1: '26-050C', 2: '25-050B', 3: '26-051A 予備', 7: '26-052A' }, deleted: [] };
 }
