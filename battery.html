@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>バッテリーラボ | 電池の記録</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@500;600;700&family=Noto+Sans+JP:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --bg:#14161a; --panel:#1c1f24; --panel-2:#20242a; --border:#2c3138;
+    --text:#e9e7e1; --muted:#8b909a; --yellow:#ffcc33; --blue:#4fc3f7; --orange:#ff9248; --danger:#ff5c5c;
+    --good:#7bd88f; --radius:10px;
+  }
+  *{box-sizing:border-box;}
+  html,body{margin:0;padding:0;}
+  body{background:radial-gradient(circle at 15% 0%, #1e2229 0%, var(--bg) 45%), var(--bg);color:var(--text);
+    font-family:'Noto Sans JP',sans-serif;min-height:100vh;padding-bottom:60px;}
+  body.app-hidden main, body.app-hidden header{display:none;}
+  .num{font-family:'Rajdhani',sans-serif;font-variant-numeric:tabular-nums;}
+  header{padding:28px 16px 18px;border-bottom:1px solid var(--border);background:linear-gradient(180deg,#191c21 0%, transparent 100%);}
+  .eyebrow{font-family:'Rajdhani',sans-serif;letter-spacing:.35em;font-size:11px;color:var(--yellow);font-weight:600;margin-bottom:6px;}
+  h1{margin:0;font-family:'Rajdhani',sans-serif;font-weight:700;font-size:30px;}
+  h1 span{color:var(--muted);font-weight:500;font-size:16px;margin-left:10px;}
+  .head-row{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;}
+  .links a{color:var(--blue);font-size:13px;text-decoration:none;margin-left:12px;}
+  .sync-status{font-size:12px;color:var(--muted);margin-top:8px;}
+  .sync-status.ok{color:var(--good);} .sync-status.error{color:var(--danger);}
+  main{max-width:960px;margin:0 auto;padding:16px;}
+  .panel{background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);padding:16px;margin-bottom:16px;}
+  .panel h2{font-size:15px;margin:0 0 10px;color:var(--yellow);font-weight:700;}
+  .note{color:var(--muted);font-size:12px;margin:6px 0 0;line-height:1.6;}
+  .tbl-wrap{overflow-x:auto;}
+  table{width:100%;border-collapse:collapse;font-size:13px;}
+  th,td{padding:8px 6px;border-bottom:1px solid var(--border);text-align:right;white-space:nowrap;}
+  th{color:var(--muted);font-weight:500;font-size:12px;}
+  th:first-child,td:first-child{text-align:left;}
+  td.memo,th.memo{text-align:left;white-space:normal;min-width:120px;color:var(--muted);}
+  tr.cell-row{cursor:pointer;} tr.cell-row:hover{background:var(--panel-2);}
+  .up{color:var(--danger);} .down{color:var(--good);}
+  .pairs{display:flex;flex-wrap:wrap;gap:8px;}
+  .pair{background:var(--panel-2);border:1px solid var(--border);border-radius:8px;padding:8px 12px;font-size:13px;}
+  .pair b{color:var(--yellow);}
+  .btn{background:var(--panel-2);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:8px 14px;font-size:13px;cursor:pointer;font-family:inherit;}
+  .btn:hover{border-color:var(--blue);}
+  .btn.del{color:var(--danger);padding:4px 10px;font-size:12px;}
+  .detail-head{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;}
+  .detail-head h2{margin:0;}
+  .stats{display:flex;flex-wrap:wrap;gap:16px;margin:0 0 12px;}
+  .stat .k{color:var(--muted);font-size:11px;} .stat .v{font-size:22px;font-weight:700;}
+  .memo-row{display:flex;gap:8px;margin:8px 0 14px;}
+  .memo-row input{flex:1;min-width:0;background:var(--panel-2);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:14px;font-family:inherit;}
+  .chart{width:100%;height:auto;display:block;margin:4px 0 10px;}
+  .chart text{fill:var(--muted);font-size:11px;font-family:'Rajdhani',sans-serif;}
+  .legend{display:flex;gap:16px;font-size:12px;color:var(--muted);}
+  .legend i{display:inline-block;width:14px;height:3px;vertical-align:middle;margin-right:4px;border-radius:2px;}
+  .empty{color:var(--muted);font-size:14px;padding:12px 0;}
+  .auth-overlay{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:var(--bg);z-index:10;padding:16px;}
+  .auth-box{max-width:420px;width:100%;text-align:center;}
+  .auth-title{font-size:22px;font-weight:900;margin:0 0 8px;}
+  .auth-sub{color:var(--muted);font-size:13px;margin:0 0 28px;}
+  .auth-btn{background:var(--yellow);color:#111;border:none;border-radius:999px;padding:12px 28px;font-size:15px;font-weight:700;cursor:pointer;}
+  .auth-btn:disabled{opacity:.6;cursor:default;}
+  .auth-error{display:none;color:var(--danger);font-size:13px;margin-top:16px;}
+</style>
+</head>
+<body class="app-hidden">
+<div class="auth-overlay" id="auth-overlay">
+  <div class="auth-box">
+    <div class="eyebrow">MINI 4WD &nbsp;/&nbsp; BATTERY LOG</div>
+    <h1 class="auth-title">バッテリーラボ</h1>
+    <p class="auth-sub">race_manager のマスターだけが見られます</p>
+    <button type="button" class="auth-btn" id="auth-signin-btn">Googleでログイン</button>
+    <div class="auth-error" id="auth-error"></div>
+  </div>
+</div>
+
+<header>
+  <div class="head-row">
+    <div>
+      <div class="eyebrow">MINI 4WD &nbsp;/&nbsp; BATTERY LOG</div>
+      <h1>バッテリーラボ<span>満充電(1本)の記録</span></h1>
+    </div>
+    <div class="links"><a href="./">モーターラボへ</a></div>
+  </div>
+  <div class="sync-status" id="sync-status">● 読み込み中</div>
+</header>
+
+<main>
+  <section class="panel" id="detail-panel" style="display:none;"></section>
+  <section class="panel">
+    <h2>電池の一覧</h2>
+    <div id="cells"></div>
+    <p class="note" id="cells-note"></p>
+  </section>
+  <section class="panel">
+    <h2>ペアの候補</h2>
+    <div id="pairs"></div>
+    <p class="note">25℃に直した直近5回の最小で比べます(2回以上測った電池だけ)。差の小さい組から順に取ります。本体と同じ決め方です。</p>
+  </section>
+</main>
+
+<script src="battery.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.13.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.13.2/firebase-firestore-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.13.2/firebase-auth-compat.js"></script>
+<script>
+/* ---------- 設定(モーターラボと同じ kaede-race-maneger。公開値で秘匿情報ではない) ---------- */
+const firebaseConfig = {
+  apiKey: "AIzaSyC_zPc9W6v-WqkFyRHoiwcM1vbjar5hw0o",
+  authDomain: "kaede-race-maneger.firebaseapp.com",
+  projectId: "kaede-race-maneger",
+  storageBucket: "kaede-race-maneger.firebasestorage.app",
+  messagingSenderId: "195112929188",
+  appId: "1:195112929188:web:2239c9e2b68e902a412331"
+};
+// ?demo=1(このパソコンで開いたときだけ): ログインせず見本の記録で表示する
+const DEMO = new URLSearchParams(location.search).get('demo') === '1' && ['localhost', '127.0.0.1'].includes(location.hostname);
+const BL = window.BatteryLab;
+const REASON = { PEAK: 'ピーク', VMAX: '電圧上限', FLAT: '伸びなくなった' };
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmt = (v, d = 1) => (typeof v === 'number' && Number.isFinite(v) ? v.toFixed(d) : '—');
+const shortDt = (dt) => (typeof dt === 'string' && dt.length >= 16 ? `${dt.slice(0, 4)}/${dt.slice(5, 7)}/${dt.slice(8, 10)} ${dt.slice(11, 16)}` : esc(dt));
+function setStatus(text, cls) { const el = $('sync-status'); el.textContent = '● ' + text; el.className = 'sync-status' + (cls ? ' ' + cls : ''); }
+
+let data = { schema: 1, recs: [], memos: {}, deleted: [] };
+let selected = null;   // 開いている電池の番号
+let docRef = null;
+
+function normalize(p) {
+  return {
+    schema: 1,
+    recs: Array.isArray(p?.recs) ? p.recs.filter((r) => r && Number.isInteger(r.no) && typeof r.dt === 'string') : [],
+    memos: p?.memos && typeof p.memos === 'object' ? p.memos : {},
+    deleted: Array.isArray(p?.deleted) ? p.deleted : [],
+  };
+}
+
+/* ---------- 表示 ---------- */
+function render() {
+  const { slope, used } = BL.tempSlope(data.recs);
+  const sums = BL.summarize(data.recs, slope);
+  const cellsEl = $('cells');
+  if (!sums.length) {
+    cellsEl.innerHTML = '<div class="empty">まだ記録がありません。スマホのページを本体とつなぐと、満充電(1本)の記録が送られてきます。</div>';
+  } else {
+    let h = '<div class="tbl-wrap"><table><thead><tr><th>番号</th><th>回数</th><th>25℃ mΩ<br>(直近5回の最小)</th><th>最初から</th><th>最後の mAh</th><th>最後の日</th><th class="memo">メモ</th></tr></thead><tbody>';
+    for (const s of sums) {
+      const ch = s.change === null ? '—' : `<span class="${s.change > 0.05 ? 'up' : s.change < -0.05 ? 'down' : ''}">${s.change > 0 ? '+' : ''}${fmt(s.change)}</span>`;
+      h += `<tr class="cell-row" data-no="${s.no}"><td class="num"><b>No.${s.no}</b></td><td class="num">${s.count}</td><td class="num">${fmt(s.best)}</td>
+        <td class="num">${ch}</td><td class="num">${s.lastMah ?? '—'}</td><td class="num">${shortDt(s.lastDt)}</td><td class="memo">${esc(data.memos[s.no] || '')}</td></tr>`;
+    }
+    cellsEl.innerHTML = h + '</tbody></table></div>';
+  }
+  $('cells-note').textContent = `内部抵抗は電池の温度で 25℃に直した値です(直し ${slope.toFixed(2)} mΩ/℃${used ? `、記録 ${used} 回から` : '、仮の値'})。` +
+    '25±10℃ の外で測った回は比べません。「最初から」は最初の5回の最小からの変化(6回以上の電池だけ、+ は抵抗が増えた)。行を押すとグラフと記録を開きます。';
+  const ps = BL.pairs(sums);
+  $('pairs').innerHTML = ps.length
+    ? `<div class="pairs">${ps.map((p, i) => `<div class="pair">${i === 0 ? '<b>おすすめ</b> ' : ''}No.${p.a} と No.${p.b} <span class="num">差 ${fmt(p.diff)} mΩ</span></div>`).join('')}</div>`
+    : '<div class="empty">2回以上測った電池が 2本そろうと出ます。</div>';
+  renderDetail(slope);
+}
+
+function chartSvg(recs, slope) {
+  const pts = recs.map((r) => ({ t: Date.parse(r.dt.replace(' ', 'T')), ir: BL.irAt25(r, slope), mah: r.mah })).filter((p) => Number.isFinite(p.t));
+  if (pts.length < 2) return '<div class="empty">グラフは 2回以上の記録から出ます。</div>';
+  const W = 640, H = 220, L = 44, R = 44, T = 12, B = 26;
+  const t0 = pts[0].t, t1 = pts[pts.length - 1].t || t0 + 1, span = Math.max(1, t1 - t0);
+  const x = (t) => L + ((t - t0) / span) * (W - L - R);
+  const range = (vals) => {
+    if (!vals.length) return null;
+    let lo = Math.min(...vals), hi = Math.max(...vals);
+    if (hi - lo < 1) { lo -= 0.5; hi += 0.5; }
+    const pad = (hi - lo) * 0.1;
+    return [lo - pad, hi + pad];
+  };
+  const irs = pts.filter((p) => p.ir !== null), mr = range(pts.map((p) => p.mah)), ir = range(irs.map((p) => p.ir));
+  const y = (v, r) => T + (1 - (v - r[0]) / (r[1] - r[0])) * (H - T - B);
+  const line = (list, f, r) => list.map((p, i) => `${i ? 'L' : 'M'}${x(p.t).toFixed(1)},${y(f(p), r).toFixed(1)}`).join('');
+  const dots = (list, f, r, c) => list.map((p) => `<circle cx="${x(p.t).toFixed(1)}" cy="${y(f(p), r).toFixed(1)}" r="3" fill="${c}"/>`).join('');
+  let g = `<line x1="${L}" y1="${H - B}" x2="${W - R}" y2="${H - B}" stroke="var(--border)"/>`;
+  if (ir) {
+    g += `<text x="${L - 6}" y="${T + 10}" text-anchor="end">${ir[1].toFixed(0)}</text><text x="${L - 6}" y="${H - B}" text-anchor="end">${ir[0].toFixed(0)}</text>`;
+    if (irs.length >= 2) g += `<path d="${line(irs, (p) => p.ir, ir)}" fill="none" stroke="var(--yellow)" stroke-width="2"/>`;
+    g += dots(irs, (p) => p.ir, ir, 'var(--yellow)');
+  }
+  g += `<text x="${W - R + 6}" y="${T + 10}">${mr[1].toFixed(0)}</text><text x="${W - R + 6}" y="${H - B}">${mr[0].toFixed(0)}</text>`;
+  g += `<path d="${line(pts, (p) => p.mah, mr)}" fill="none" stroke="var(--blue)" stroke-width="2" stroke-dasharray="5 4"/>`;
+  g += dots(pts, (p) => p.mah, mr, 'var(--blue)');
+  const d = (t) => { const s = new Date(t + 9 * 3600e3).toISOString(); return `${s.slice(5, 7)}/${s.slice(8, 10)}`; };
+  g += `<text x="${L}" y="${H - 8}">${d(t0)}</text><text x="${W - R}" y="${H - 8}" text-anchor="end">${d(t1)}</text>`;
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="内部抵抗と入った量の移り変わり">${g}</svg>
+    <div class="legend"><span><i style="background:var(--yellow)"></i>内部抵抗 25℃ mΩ(左)</span><span><i style="background:var(--blue)"></i>入った量 mAh(右)</span></div>`;
+}
+
+function renderDetail(slope) {
+  const panel = $('detail-panel');
+  const recs = selected === null ? [] : data.recs.filter((r) => r.no === selected).sort((a, b) => (a.dt < b.dt ? -1 : 1));
+  if (selected === null || !recs.length) { panel.style.display = 'none'; selected = null; return; }
+  const [s] = BL.summarize(recs, slope);
+  let h = `<div class="detail-head"><h2>No.${selected}</h2><button class="btn" data-act="close">閉じる</button></div>
+    <div class="stats">
+      <div class="stat"><div class="k">回数</div><div class="v num">${s.count}</div></div>
+      <div class="stat"><div class="k">25℃ mΩ(直近5回の最小)</div><div class="v num">${fmt(s.best)}</div></div>
+      <div class="stat"><div class="k">最初の5回の最小</div><div class="v num">${fmt(s.first)}</div></div>
+      <div class="stat"><div class="k">最後の mAh</div><div class="v num">${s.lastMah}</div></div>
+    </div>
+    <div class="memo-row"><input id="memo-input" maxlength="60" placeholder="メモ(銘柄・買った日など)" value="${esc(data.memos[selected] || '')}"><button class="btn" data-act="memo">保存</button></div>
+    ${chartSvg(recs, slope)}
+    <div class="tbl-wrap"><table><thead><tr><th>日時</th><th>mΩ</th><th>温度 ℃</th><th>25℃ mΩ</th><th>mAh</th><th>止まり方</th><th></th></tr></thead><tbody>`;
+  for (const r of [...recs].reverse()) {
+    const v = BL.irAt25(r, slope);
+    const v25 = v === null ? (typeof r.ir === 'number' ? '<span class="note">25±10℃の外</span>' : '—') : fmt(v);
+    h += `<tr><td class="num">${shortDt(r.dt)}</td><td class="num">${fmt(r.ir)}</td><td class="num">${fmt(r.tc)}</td><td class="num">${v25}</td>
+      <td class="num">${r.mah}</td><td>${esc(REASON[r.why] || r.why || '')}</td>
+      <td><button class="btn del" data-act="del" data-sig="${esc(BL.recordSig(r))}">消す</button></td></tr>`;
+  }
+  panel.innerHTML = h + '</tbody></table></div><p class="note">消した記録はバッテリーラボに二度と登録されません(本体の記録はそのまま)。</p>';
+  panel.style.display = '';
+}
+
+/* ---------- 書き込み(マスターだけ。payload を読み直してから直す) ---------- */
+async function update(fn, okText) {
+  if (DEMO) { fn(data); render(); setStatus(okText + '(見本)', 'ok'); return; }
+  try {
+    await firebase.firestore().runTransaction(async (tx) => {
+      const snap = await tx.get(docRef);
+      const p = normalize(snap.exists ? JSON.parse(snap.get('payload') || '{}') : {});
+      fn(p);
+      tx.set(docRef, { payload: JSON.stringify(p), updatedAt: Date.now() });
+    });
+    setStatus(okText, 'ok');
+  } catch (e) {
+    console.warn('保存できませんでした', e);
+    setStatus('保存できませんでした', 'error');
+  }
+}
+
+document.addEventListener('click', (e) => {
+  const row = e.target.closest('tr.cell-row');
+  if (row) { selected = +row.dataset.no; render(); $('detail-panel').scrollIntoView({ behavior: 'smooth' }); return; }
+  const btn = e.target.closest('[data-act]');
+  if (!btn) return;
+  const act = btn.dataset.act;
+  if (act === 'close') { selected = null; render(); }
+  if (act === 'memo') {
+    const no = selected, text = $('memo-input').value.trim().slice(0, 60);
+    update((p) => { if (text) p.memos[no] = text; else delete p.memos[no]; }, 'メモを保存しました');
+  }
+  if (act === 'del') {
+    const sig = btn.dataset.sig;
+    if (!confirm('この記録を消しますか？元に戻せません(バッテリーラボに二度と登録されません)。')) return;
+    update((p) => {
+      p.recs = p.recs.filter((r) => BL.recordSig(r) !== sig);
+      if (!p.deleted.includes(sig)) p.deleted.push(sig);
+    }, '記録を消しました');
+  }
+});
+
+/* ---------- 見本 ---------- */
+function demoData() {
+  const recs = [];
+  const add = (no, day, ir, tc, mah, why = 'PEAK') => recs.push({ no, dt: `2026-${day} 20:00:00`, mah, ir, tc, why });
+  const days = ['10-02', '10-09', '10-16', '10-23', '10-30', '11-06', '11-13', '11-20', '11-27'];
+  days.forEach((d, i) => add(1, d, 40 + i * 0.4 - (i % 3) * 0.5, 22 + (i % 4) * 3, 310 - i * 2));
+  days.slice(0, 6).forEach((d, i) => add(2, d, 55 + i * 0.2, 24 + (i % 3) * 4, 290 - i, i === 3 ? 'FLAT' : 'PEAK'));
+  days.slice(2).forEach((d, i) => add(3, d, 42 + i * 0.1, 26 - (i % 2) * 5, 305));
+  add(7, '11-27', 117.6, 29.9, 54);
+  add(7, '11-28', null, 31, 18, 'VMAX');
+  return { schema: 1, recs, memos: { 1: 'ハイパーダッシュ用 2025年購入', 3: '予備' }, deleted: [] };
+}
+
+/* ---------- ログイン(マスターだけ) ---------- */
+function unlock() { $('auth-overlay').style.display = 'none'; document.body.classList.remove('app-hidden'); }
+function showAuthError(t) { const el = $('auth-error'); el.textContent = t; el.style.display = 'block'; }
+
+if (DEMO) {
+  data = demoData(); unlock(); render(); setStatus('見本の記録(このパソコンだけ)', 'ok');
+} else {
+  firebase.initializeApp(firebaseConfig);
+  const auth = firebase.auth();
+  docRef = firebase.firestore().collection('kaedeBatteryLab').doc('main');
+  $('auth-signin-btn').addEventListener('click', () => {
+    $('auth-signin-btn').disabled = true;
+    auth.signInWithPopup(new firebase.auth.GoogleAuthProvider()).catch((e) => {
+      $('auth-signin-btn').disabled = false;
+      if (e && (e.code === 'auth/popup-closed-by-user' || e.code === 'auth/cancelled-popup-request')) return;
+      showAuthError('ログインに失敗しました: ' + (e && e.message ? e.message : e));
+    });
+  });
+  let unsub = null;
+  auth.onAuthStateChanged(async (user) => {
+    if (unsub) { unsub(); unsub = null; }
+    if (!user) { $('auth-signin-btn').disabled = false; $('auth-overlay').style.display = 'flex'; document.body.classList.add('app-hidden'); return; }
+    try {
+      const snap = await firebase.firestore().collection('allowed_users').doc(user.email || '-').get();
+      if (!snap.exists || snap.data().isMaster !== true) {
+        showAuthError(`${user.email} では見られません(マスターだけ)`);
+        await auth.signOut();
+        return;
+      }
+    } catch (e) {
+      showAuthError('確認に失敗しました。時間をおいてもう一度試してください。');
+      $('auth-signin-btn').disabled = false;
+      return;
+    }
+    unlock();
+    unsub = docRef.onSnapshot((snap) => {
+      try { data = normalize(snap.exists ? JSON.parse(snap.get('payload') || '{}') : {}); }
+      catch { data = normalize({}); }
+      render();
+      setStatus(`同期済み(記録 ${data.recs.length} 件)`, 'ok');
+    }, (e) => { console.warn(e); setStatus('読み込めませんでした', 'error'); });
+  });
+}
+</script>
+</body>
+</html>

@@ -926,6 +926,7 @@
         <button type="button" class="ranking-open-btn" id="ranking-open-btn">ランキング</button>
         <button type="button" class="ranking-open-btn" id="share-open-btn" style="display:none;">SNS投稿用を作成</button>
         <button type="button" class="ranking-open-btn" id="device-key-btn" style="display:none;">本体の送信キー</button>
+        <a class="ranking-open-btn" id="battery-lab-link" href="battery.html" style="display:none;text-decoration:none;">バッテリーラボ</a>
       </div>
     </div>
 
@@ -2774,6 +2775,7 @@ function unlockApp(user, master){
   // SNS投稿用の作成はマスターのみ（race_managerの製作者本人）に限定する。
   shareOpenBtn.style.display = canEdit ? '' : 'none';
   deviceKeyBtn.style.display = canEdit ? '' : 'none';
+  document.getElementById('battery-lab-link').style.display = canEdit ? '' : 'none';   // バッテリーラボはマスターだけ
   attachCloudSync();
   renderPanel();
 }
