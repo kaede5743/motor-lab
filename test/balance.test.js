@@ -136,46 +136,46 @@ test('粘りの基準: 値が全部同じなら付けない・片方だけは不
   assert.equal(refOk({ ...REF, dropLo: 8000, dropHi: 9000 }), true);
 });
 
-// ===== 新総合(試し): 負荷L 40・負荷H 40・消費電力 15(真ん中の半分で満点)・安定性 5 =====
-// 見本 A〜D: 負荷L 16410・17297・19000・14444、負荷H 15590・14703・19000・11556、
-// 電力(1e-4 W)66700・71100・54300・86700、ばらつき 0.0080・0.0285・無し・0.0500
+// ===== 新総合(試し): 平均から振る。負荷L・H は平均 = 半分・平均±3% で満点/0、消費電力は平均 = 満点・±10% で 0、安定性 5 =====
+// 見本 A〜D: 負荷L 16410・17297・19000・14444(平均 16787.75)、負荷H 15590・14703・19000・11556(平均 15212.25)、
+// 電力(1e-4 W)66700・71100・54300・86700(平均 69700)、ばらつき 0.0080・0.0285・無し・0.0500
 const { newRefOf, newScores, newPowerPart } = require('../balance.js');
 
-test('新総合: 見本 A 58・B 57・C 83(ちょうど 82.5 → 切り上げ)・D 0、順位 C・A・B・D', () => {
-  const r = newRefOf([A, B, C, D]);
-  assert.deepEqual(r, { l: [14444, 19000], h: [11556, 19000], p: [54300, 63600, 75000, 86700] });
+test('新総合: 見本 A 54・B 52・C 83(ちょうど 82.5 → 切り上げ)・D 0、順位 C・A・B・D', () => {
+  assert.deepEqual(newRefOf([A, B, C, D]), { l: 16787.75, h: 15212.25, p: 69700 });
   const m = newScores([A, B, C, D]);
-  assert.deepEqual(['001', '002', '003', '004'].map((no) => m.get(no).score), [58, 57, 83, 0]);
+  assert.deepEqual(['001', '002', '003', '004'].map((no) => m.get(no).score), [54, 52, 83, 0]);
   assert.deepEqual(['003', '001', '002', '004'].map((no) => m.get(no).rank), [1, 2, 3, 4]);
   assert.equal(m.get('001').total, 4);
-  assert.deepEqual(m.get('003').parts, { l: 1, h: 1, power: 0, stab: 0.5 });   // 電力は一番低い = 0、ばらつき無し = 半分
-  assert.equal(m.get('001').parts.power, 1);                                     // 25%〜75% の中
-  assert.ok(Math.abs(m.get('001').parts.l - 1966 / 4556) < 1e-12);
+  assert.deepEqual(m.get('003').parts, { l: 1, h: 1, power: 0, stab: 0.5 });   // 平均の +3% を超えて満点、電力は平均から 22% 低く 0
+  assert.deepEqual(m.get('002').parts.h, 0);                                     // 負荷H は平均の −3% より下
+  // 負荷L: (16410 − 0.97×16787.75) ÷ (0.06×16787.75)
+  assert.ok(Math.abs(m.get('001').parts.l - (16410 - 0.97 * 16787.75) / (0.06 * 16787.75)) < 1e-12);
+  assert.ok(Math.abs(m.get('001').parts.power - (1 - 3000 / 6970)) < 1e-12);
 });
 
-test('新総合: 電力の点は 25% より下・75% より上でまっすぐ減る', () => {
-  const P = [54300, 63600, 75000, 86700];
-  assert.equal(newPowerPart(58950, P), 0.5);   // min と q1 のちょうど間
-  assert.equal(newPowerPart(80850, P), 0.5);   // q3 と max のちょうど間
-  assert.equal(newPowerPart(54300, P), 0);
-  assert.equal(newPowerPart(86700, P), 0);
-  assert.equal(newPowerPart(63600, P), 1);
-  assert.equal(newPowerPart(75000, P), 1);
-  assert.equal(newPowerPart(54300, [54300, 54300, 75000, 86700]), 1);   // q1 = min なら下側は満点
-  assert.equal(newPowerPart(60000, [60000, 60000, 60000, 60000]), 0.5); // 全部同じ = 半分
+test('新総合: 電力は平均ちょうどで満点、上でも下でも平均の 10% 離れて 0', () => {
+  assert.equal(newPowerPart(69700, 69700), 1);
+  assert.equal(newPowerPart(73185, 69700), 0.5);   // +5%
+  assert.equal(newPowerPart(66215, 69700), 0.5);   // −5%
+  assert.equal(newPowerPart(62730, 69700), 0);     // −10%
+  assert.equal(newPowerPart(90000, 69700), 0);
 });
 
-test('新総合: 値の無い項目は半分、顔ぶれが 2本未満なら出さない、全部同じなら半分', () => {
+test('新総合: 値の無い項目は半分、値のある計測が 2本未満の項目も半分、顔ぶれが 2本未満なら出さない', () => {
   const noPower = { ...A, no: '005', vL: '', iL: '', vH: '', iH: '', wL: '', wH: '', w: '' };
   const m = newScores([A, B, C, D, noPower]);
   assert.equal(m.get('005').parts.power, 0.5);
-  assert.deepEqual(newRefOf([A, B, C, D, noPower]).p, [54300, 63600, 75000, 86700]);   // 電力の無い行は入れない
+  assert.equal(newRefOf([A, B, C, D, noPower]).p, 69700);   // 電力の無い行は平均に入れない
   const noLH = { ...A, no: '006', rpmL: '', rpmH: '' };
   assert.equal(newScores([A, B, noLH]).get('006').parts.l, 0.5);
+  const onlyOneL = newScores([A, noLH]);                      // 負荷L のある計測が 1本だけ
+  assert.equal(onlyOneL.get('001').parts.l, 0.5);
+  assert.equal(newRefOf([A, noLH]).l, null);
   assert.equal(newScores([A]).size, 0);
   assert.equal(newRefOf([A]), null);
-  const same = newScores([A, { ...A, no: '009' }]);
-  assert.deepEqual(same.get('001').parts, { l: 0.5, h: 0.5, power: 0.5, stab: (300 - 80) / 300 });
+  const same = newScores([A, { ...A, no: '009' }]);           // 全部同じ = 平均ちょうど
+  assert.deepEqual(same.get('001').parts, { l: 0.5, h: 0.5, power: 1, stab: (300 - 80) / 300 });
 });
 
 test('新総合: 同点は負荷時回転数の高い方が上', () => {
