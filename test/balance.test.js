@@ -135,3 +135,50 @@ test('粘りの基準: 値が全部同じなら付けない・片方だけは不
   assert.equal(refOk({ ...REF, dropLo: 9000, dropHi: 8000 }), false);
   assert.equal(refOk({ ...REF, dropLo: 8000, dropHi: 9000 }), true);
 });
+
+// ===== 新総合(試し): 負荷L 40・負荷H 40・消費電力 15(真ん中の半分で満点)・安定性 5 =====
+// 見本 A〜D: 負荷L 16410・17297・19000・14444、負荷H 15590・14703・19000・11556、
+// 電力(1e-4 W)66700・71100・54300・86700、ばらつき 0.0080・0.0285・無し・0.0500
+const { newRefOf, newScores, newPowerPart } = require('../balance.js');
+
+test('新総合: 見本 A 58・B 57・C 83(ちょうど 82.5 → 切り上げ)・D 0、順位 C・A・B・D', () => {
+  const r = newRefOf([A, B, C, D]);
+  assert.deepEqual(r, { l: [14444, 19000], h: [11556, 19000], p: [54300, 63600, 75000, 86700] });
+  const m = newScores([A, B, C, D]);
+  assert.deepEqual(['001', '002', '003', '004'].map((no) => m.get(no).score), [58, 57, 83, 0]);
+  assert.deepEqual(['003', '001', '002', '004'].map((no) => m.get(no).rank), [1, 2, 3, 4]);
+  assert.equal(m.get('001').total, 4);
+  assert.deepEqual(m.get('003').parts, { l: 1, h: 1, power: 0, stab: 0.5 });   // 電力は一番低い = 0、ばらつき無し = 半分
+  assert.equal(m.get('001').parts.power, 1);                                     // 25%〜75% の中
+  assert.ok(Math.abs(m.get('001').parts.l - 1966 / 4556) < 1e-12);
+});
+
+test('新総合: 電力の点は 25% より下・75% より上でまっすぐ減る', () => {
+  const P = [54300, 63600, 75000, 86700];
+  assert.equal(newPowerPart(58950, P), 0.5);   // min と q1 のちょうど間
+  assert.equal(newPowerPart(80850, P), 0.5);   // q3 と max のちょうど間
+  assert.equal(newPowerPart(54300, P), 0);
+  assert.equal(newPowerPart(86700, P), 0);
+  assert.equal(newPowerPart(63600, P), 1);
+  assert.equal(newPowerPart(75000, P), 1);
+  assert.equal(newPowerPart(54300, [54300, 54300, 75000, 86700]), 1);   // q1 = min なら下側は満点
+  assert.equal(newPowerPart(60000, [60000, 60000, 60000, 60000]), 0.5); // 全部同じ = 半分
+});
+
+test('新総合: 値の無い項目は半分、顔ぶれが 2本未満なら出さない、全部同じなら半分', () => {
+  const noPower = { ...A, no: '005', vL: '', iL: '', vH: '', iH: '', wL: '', wH: '', w: '' };
+  const m = newScores([A, B, C, D, noPower]);
+  assert.equal(m.get('005').parts.power, 0.5);
+  assert.deepEqual(newRefOf([A, B, C, D, noPower]).p, [54300, 63600, 75000, 86700]);   // 電力の無い行は入れない
+  const noLH = { ...A, no: '006', rpmL: '', rpmH: '' };
+  assert.equal(newScores([A, B, noLH]).get('006').parts.l, 0.5);
+  assert.equal(newScores([A]).size, 0);
+  assert.equal(newRefOf([A]), null);
+  const same = newScores([A, { ...A, no: '009' }]);
+  assert.deepEqual(same.get('001').parts, { l: 0.5, h: 0.5, power: 0.5, stab: (300 - 80) / 300 });
+});
+
+test('新総合: 同点は負荷時回転数の高い方が上', () => {
+  const m = newScores([A, { ...A, no: '009', rpm: '16500' }]);
+  assert.equal(m.get('009').rank, 1);
+});
