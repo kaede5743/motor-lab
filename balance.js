@@ -30,6 +30,12 @@
   // a/b を四捨五入(a, b は正の整数。.5 は切り上げ)。本体の measDivRound と同じ
   const divRound = (a, b) => Math.floor((2 * a + b) / (2 * b));
 
+  // 消費電力 [1e-4 W] = 電圧(小数2桁)×電流(小数2桁)。電圧・電流が無い行(手入力など)は wL・wH から
+  function powersOf(e) {
+    const p = (v, i, w) => (num(v) && num(i) ? Math.round(num(v) * 100) * Math.round(num(i) * 100) : Math.round(num(w) * 10000));
+    return { pl: p(e.vL, e.iL, e.wL), ph: p(e.vH, e.iH, e.wH) };
+  }
+
   // 行の4項目(本体の measBalOf と同じ: 回転数は整数、電流・電圧は小数2桁にそろえて整数だけで出す。
   // 値が無い項目は 0)。ver 2 でない・回転数の無い行は null
   function balOf(e) {
@@ -37,9 +43,7 @@
     const rpm = Math.round(num(e.rpm));
     if (!rpm) return null;
     const l = Math.round(num(e.rpmL)), h = Math.round(num(e.rpmH));
-    // 消費電力 [1e-4 W] = 電圧(小数2桁)×電流(小数2桁)。電圧・電流が無い行(手入力など)は wL・wH・w から
-    const p = (v, i, w) => (num(v) && num(i) ? Math.round(num(v) * 100) * Math.round(num(i) * 100) : Math.round(num(w) * 10000));
-    const pl = p(e.vL, e.iL, e.wL), ph = p(e.vH, e.iH, e.wH);
+    const { pl, ph } = powersOf(e);
     let eff = 0;
     if (pl > 0 && ph > 0) eff = divRound(rpm * 20000, pl + ph);
     else if (pl + ph > 0) eff = divRound(rpm * 10000, pl + ph);
@@ -106,7 +110,81 @@
     return r;
   }
 
-  const api = { balOf, balanceScores, refOk, autoRef };
+  // ===== 新総合(試し): 負荷L・負荷H の回転数、消費電力は真ん中の半分で満点、安定性 =====
+  // 顔ぶれ(番号ごとの最新)の一番低い = 0・一番高い = 満点。電力は下から NEW_Q の間で満点、一番低い・一番高いで 0。
+  // 値の無い項目・顔ぶれが全部同じ項目は満点の半分。分数のまま足して四捨五入(.5 は切り上げ)
+  const NEW_W = [40n, 40n, 15n, 5n];   // 負荷L・負荷H・電力・安定性(合計 100)
+  const NEW_Q = [0.25, 0.75];          // 電力の満点の範囲(下から)
+  const P8 = 8;                         // 電力は平均(1/2 刻み)と 25%・75%(さらに 1/4 刻み)なので 8 倍して整数で比べる
+
+  // 行の消費電力 [1e-4 W](L・H の平均、片方だけならその値、無ければ w)。無ければ 0
+  function powerOf(e) {
+    const { pl, ph } = powersOf(e);
+    if (pl > 0 && ph > 0) return (pl + ph) / 2;
+    if (pl + ph > 0) return pl + ph;
+    return Math.round(num(e.w) * 10000);
+  }
+  // 低い順の値 v の q の点(間はまっすぐ)
+  function quantile(v, q) {
+    const k = (v.length - 1) * q, i = Math.floor(k);
+    return i + 1 < v.length ? v[i] + (k - i) * (v[i + 1] - v[i]) : v[i];
+  }
+  // 新総合の基準。balOf が null でない行が 2 本未満なら null
+  function newRefOf(entries) {
+    const rows = (entries || []).filter((e) => balOf(e));
+    if (rows.length < 2) return null;
+    const span = (xs) => (xs.length ? [Math.min(...xs), Math.max(...xs)] : null);
+    const ls = rows.map((e) => Math.round(num(e.rpmL))).filter((x) => x > 0);
+    const hs = rows.map((e) => Math.round(num(e.rpmH))).filter((x) => x > 0);
+    const ps = rows.map(powerOf).filter((x) => x > 0).sort((a, b) => a - b);
+    const p = ps.length ? [ps[0], quantile(ps, NEW_Q[0]), quantile(ps, NEW_Q[1]), ps[ps.length - 1]] : null;
+    return { l: span(ls), h: span(hs), p };
+  }
+  // 値 v の [lo, hi] での分数(無い・lo = hi なら 1/2)
+  function spanFrac(v, r) {
+    if (!(v > 0) || !r || r[0] === r[1]) return [1, 2];
+    return [Math.min(Math.max(v - r[0], 0), r[1] - r[0]), r[1] - r[0]];
+  }
+  // 電力の分数(整数 ×P8 で計算)
+  function powerFrac(p, r) {
+    if (!(p > 0) || !r) return [1, 2];
+    const [x, mn, q1, q3, mx] = [p, ...r].map((v) => Math.round(v * P8));
+    if (mn === mx) return [1, 2];
+    if (x >= q1 && x <= q3) return [1, 1];
+    if (x < q1) return [Math.max(x - mn, 0), q1 - mn];
+    return [Math.max(mx - x, 0), mx - q3];
+  }
+  // 電力の点 0〜1(テスト・画面用)
+  function newPowerPart(p, r) {
+    const [n, d] = powerFrac(p, r);
+    return n / d;
+  }
+  // entries = 番号ごとの最新の計測。Map(no → {score, rank, total, parts: {l, h, power, stab}})
+  function newScores(entries) {
+    const map = new Map();
+    const ref = newRefOf(entries);
+    if (!ref) return map;
+    const out = (entries || []).filter((e) => balOf(e)).map((e) => {
+      const cv = Math.round(Math.max(num(e.cvL), num(e.cvH)) * Q);
+      const fr = [
+        spanFrac(Math.round(num(e.rpmL)), ref.l),
+        spanFrac(Math.round(num(e.rpmH)), ref.h),
+        powerFrac(powerOf(e), ref.p),
+        frac(CV_ZERO - cv, 0, CV_ZERO, cv > 0),
+      ];
+      const D = fr.reduce((s, [, d]) => s * BigInt(d), 1n);
+      const N = fr.reduce((s, [n, d], i) => s + NEW_W[i] * BigInt(n) * (D / BigInt(d)), 0n);
+      const [l, h, power, stab] = fr.map(([n, d]) => n / d);
+      return { no: e.no, rpm: balOf(e).rpm, score: Number((2n * N + D) / (2n * D)), parts: { l, h, power, stab } };
+    });
+    for (const r of out) {
+      const better = out.filter((o) => o !== r && (o.score > r.score || (o.score === r.score && o.rpm > r.rpm))).length;
+      map.set(r.no, { score: r.score, rank: better + 1, total: out.length, parts: r.parts });
+    }
+    return map;
+  }
+
+  const api = { balOf, balanceScores, refOk, autoRef, newRefOf, newScores, newPowerPart };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.MotorBalance = api;
 })(typeof window !== 'undefined' ? window : this);
