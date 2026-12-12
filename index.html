@@ -679,11 +679,12 @@
        行をタップして開く計測履歴の画面（編集・速度・削除）に回す。
        番号の下に計測日・所有者を小さく、負荷時回転数の下に速さのバー */
     .table-wrap table tr{
-      grid-template-columns:minmax(0, 1fr) 40px 40px 62px 62px 50px;
+      /* 総合・新総合を並べても番号の横の計測日が切れないよう、点の列と間を少し詰める */
+      grid-template-columns:minmax(0, 1fr) 36px 36px 58px 58px 50px;
       grid-template-areas:
         "key  sc nsc rpm nl w"
         "meta sc nsc rpm nl w";
-      column-gap:6px;
+      column-gap:4px;
       row-gap:2px;
       padding:8px 10px;
     }
