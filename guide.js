@@ -41,7 +41,23 @@
     return out;
   }
 
-  const api = { guideStats, quantile, peakOf };
+  // 寿命の見張り。線 = 引退した台(計測 2回以上)の「引退時の落ち」の平均。LIFE_MIN_RETIRED 台に満たないうちは仮の LIFE_DEFAULT %
+  const LIFE_DEFAULT = 5, LIFE_MIN_RETIRED = 3;
+  function lifeLine(motors) {
+    const st = guideStats((motors || []).filter((mo) => mo && mo.retired)).retireDrop;
+    const n = st ? st.n : 0;
+    return n >= LIFE_MIN_RETIRED ? { line: st.avg, n, provisional: false } : { line: LIFE_DEFAULT, n, provisional: true };
+  }
+  // 1台の落ち(一番良かった回 → 最新、%)。計測 1回以下なら null。line 以上落ちていれば over
+  function lifeCheck(entries, line) {
+    const list = (entries || []).filter((e) => e && num(e.rpm) > 0);
+    if (list.length < 2) return null;
+    const p = peakOf(list), last = list[list.length - 1];
+    const drop = (num(p.rpm) - num(last.rpm)) / num(p.rpm) * 100;
+    return { drop, peak: num(p.rpm), latest: num(last.rpm), over: drop >= line - 1e-9 };   // ちょうど線の上も印(割り算の誤差で落とさない)
+  }
+
+  const api = { guideStats, quantile, peakOf, lifeLine, lifeCheck };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.MotorGuide = api;
 })(typeof window !== 'undefined' ? window : this);

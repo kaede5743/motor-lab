@@ -47,3 +47,23 @@ test('目安: 負荷L・H と落ち率は ver 2 の回だけ、値の無い項�
   assert.equal(g.rpmNl.n, 1);
   assert.deepEqual(guideStats([]).w, null);
 });
+
+// ===== 寿命の見張り: 一番良かった回から寿命の線以上落ちたら印。線は引退した台が 3台以上なら「引退時の落ち」の平均、それまでは仮に 5% =====
+const { lifeLine, lifeCheck } = require('../guide.js');
+
+test('寿命の線: 引退した台(計測 2回以上)が 3台未満なら仮の 5%、3台以上ならその平均', () => {
+  const r = (peak, last) => ({ entries: [m(peak - 500), m(peak), m(last)], retired: true });
+  assert.deepEqual(lifeLine([r(16000, 15200), r(16000, 15000)]), { line: 5, n: 2, provisional: true });
+  const ln = lifeLine([r(16000, 15200), r(16000, 15000), r(20000, 18400), { entries: [m(15000)] }]);
+  assert.equal(ln.provisional, false);
+  assert.equal(ln.n, 3);
+  assert.ok(Math.abs(ln.line - (5 + 6.25 + 8) / 3) < 1e-9);
+});
+
+test('寿命の見張り: 一番良かった回 → 最新の落ちが線以上なら over', () => {
+  assert.deepEqual(lifeCheck([m(15000), m(16000), m(15200)], 5), { drop: 5, peak: 16000, latest: 15200, over: true });
+  assert.equal(lifeCheck([m(15000), m(16000), m(15300)], 5).over, false);
+  assert.equal(lifeCheck([m(15000), m(16000)], 5).drop, 0);     // 最新が一番良い回
+  assert.equal(lifeCheck([m(15000)], 5), null);                 // 1回だけは見ない
+  assert.equal(lifeCheck([], 5), null);
+});
