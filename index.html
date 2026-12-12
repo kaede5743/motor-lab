@@ -434,6 +434,12 @@
     table.guide-table th, table.guide-table td{padding:4px 2px;}
     table.guide-table td.g-range{white-space:normal;}
   }
+  /* 寿命の見張り: 一番良かった回から寿命の線以上落ちた台の印 */
+  .life-tag{display:inline-block;margin-left:6px;padding:0 5px;border-radius:4px;font-size:10px;font-weight:700;
+    font-family:'Noto Sans JP',sans-serif;color:var(--danger);border:1px solid var(--danger);vertical-align:2px;line-height:1.5;}
+  td.c-meta .life-tag{margin-left:0;margin-right:4px;vertical-align:0;}
+  .md-card.life-over{border-color:var(--danger);}
+  .md-card.life-over .md-value{color:var(--danger);}
   .retire-row{margin-top:12px;display:flex;justify-content:flex-end;align-items:center;gap:8px;}
   .retire-row .retire-note{font-size:11px;color:var(--muted);}
   .rpm-bar-track{
@@ -733,6 +739,7 @@
       font-weight:500;
       letter-spacing:-.01em;
     }
+    .table-wrap table td.c-no .life-tag{display:none;}   /* スマホは番号の下(所有者の前)に出す */
     .table-wrap table td.c-meta{
       grid-area:meta;
       display:block;
@@ -1678,6 +1685,14 @@ function getVisibleRetired(key){
   const list = getRetired(key);
   return ownerFilter ? list.filter(g => retiredOwnerOf(g) === ownerFilter) : list;
 }
+// 寿命の線(その種類の引退した台全部から。所有者の絞り込みは効かせない)
+function lifeLineFor(key){
+  if(!window.MotorGuide || !MotorGuide.lifeLine) return null;
+  return MotorGuide.lifeLine(getRetired(key).map(g => ({entries: g.entries, retired: true})));
+}
+function lifeLineText(ln){
+  return ln.provisional ? `${fmt(ln.line, 1)}%（仮。引退した台が3台たまると、その平均に変わります）` : `${fmt(ln.line, 1)}%（引退した ${ln.n}台の平均）`;
+}
 function renderSummary(avg, rowCount){
   summaryEl.innerHTML = '';
   const active = getVisibleRows(currentKey).map(r => ({entries: r.history.slice().reverse()}));
@@ -1705,7 +1720,8 @@ function renderSummary(avg, rowCount){
       + `<td class="g-range">${st ? `${cell(st, d, 'lo')}〜${cell(st, d, 'hi')}` : '—'}</td>`
       + `<td>${st ? st.n : 0}</td></tr>`).join('')
     + `</tbody></table>`
-    + `<div class="guide-foot">だいたいの範囲＝真ん中の半分のモーターが入る範囲（25%〜75%）。引退時の落ちは寿命の目安です。</div>`;
+    + `<div class="guide-foot">だいたいの範囲＝真ん中の半分のモーターが入る範囲（25%〜75%）。引退時の落ちは寿命の目安です。`
+    + (lifeLineFor(currentKey) ? `<br>寿命の線: 一番良かった回から ${lifeLineText(lifeLineFor(currentKey))} 落ちたら「寿命?」の印` : '') + `</div>`;
   if(getRetired(currentKey).length){
     const tg = document.createElement('button');
     tg.className = 'retired-toggle';
@@ -1787,6 +1803,7 @@ function renderRows(){
 
   const bal = balanceMap(currentKey);
   const nsc = newScoreMap(currentKey);
+  const life = lifeLineFor(currentKey);
   const scoreMaps = {score: bal, newScore: nsc};
   const valueOf = (row) => scoreMaps[col.key] ? (scoreMaps[col.key].has(row.no) ? scoreMaps[col.key].get(row.no).score : NaN) : row.latest[col.key];
 
@@ -1836,6 +1853,19 @@ function renderRows(){
     tdMeta.className = 'c-meta';
     tdMeta.textContent = e.owner || '';
     tr.appendChild(tdMeta);
+
+    // 寿命の見張り: 一番良かった回から寿命の線以上落ちていたら印(PC は番号の横、スマホは所有者の前)
+    const lc = life ? MotorGuide.lifeCheck(row.history.slice().reverse(), life.line) : null;
+    if(lc && lc.over){
+      const tip = `一番良かった回 ${fmt(lc.peak, 0)} → 最新 ${fmt(lc.latest, 0)} rpm（−${fmt(lc.drop, 1)}%）。寿命の線 ${fmt(life.line, 1)}%`;
+      [tdNo, tdMeta].forEach((td, i) => {
+        const tag = document.createElement('span');
+        tag.className = 'life-tag';
+        tag.textContent = '寿命?';
+        tag.title = tip;
+        if(i === 0) td.appendChild(tag); else td.insertBefore(tag, td.firstChild);
+      });
+    }
 
     // スマホ表示では操作ボタンを一覧に出さないので、行のどこをタップしても履歴（＝編集・速度・削除）を開く
     tr.addEventListener('click', (ev) => {
@@ -2586,6 +2616,16 @@ function renderMotorDetail(row){
       + `<div class="md-sub">負荷L${Math.round(nb.parts.l*100)} 負荷H${Math.round(nb.parts.h*100)}</div>`
       + `<div class="md-sub">電力${Math.round(nb.parts.power*100)} 安定${Math.round(nb.parts.stab*100)}</div>`
       : '<div class="md-sub">計測が2本以上で採点</div>');
+  // 寿命の見張り(一番良かった回 → 最新)
+  const ln = lifeLineFor(currentKey);
+  const lc = ln ? MotorGuide.lifeCheck(row.history.slice().reverse(), ln.line) : null;
+  if(ln){
+    const card = detailCard('一番良かった回から', lc ? (lc.drop > 0 ? '−' + fmt(lc.drop, 1) : '0.0') : '—', lc ? '%' : '',
+      lc ? `<div class="md-sub">最高 ${fmt(lc.peak, 0)} → 最新 ${fmt(lc.latest, 0)}</div>`
+        + `<div class="md-sub">${lc.over ? '寿命の線を超えました' : '寿命の線'} ${fmt(ln.line, 1)}%${ln.provisional ? '（仮）' : ''}</div>`
+        : '<div class="md-sub">計測が2回以上で出ます</div>');
+    html += lc && lc.over ? card.replace('<div class="md-card">', '<div class="md-card life-over">') : card;
+  }
   html += detailCard('負荷時回転数', fmt(e.rpm, 0), 'rpm', rankHtml(rankOf(rpm, all.map(x => num(x.rpm)))));
   // 負荷L・負荷H それぞれ(負荷L・H の計測だけ)
   const rpmL = num(e.rpmL), rpmH = num(e.rpmH);
