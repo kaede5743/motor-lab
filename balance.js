@@ -110,66 +110,68 @@
     return r;
   }
 
-  // ===== 新総合(試し): 負荷L・負荷H の回転数、消費電力は真ん中の半分で満点、安定性 =====
-  // 顔ぶれ(番号ごとの最新)の一番低い = 0・一番高い = 満点。電力は下から NEW_Q の間で満点、一番低い・一番高いで 0。
-  // 値の無い項目・顔ぶれが全部同じ項目は満点の半分。分数のまま足して四捨五入(.5 は切り上げ)
+  // ===== 新総合(試し): 顔ぶれの平均から振る =====
+  // 負荷L・負荷H: 平均ちょうど = 半分、平均より NEW_SPEED_PCT% 速ければ満点・同じだけ遅ければ 0(間はまっすぐ)。
+  // 消費電力: 平均ちょうど = 満点、上でも下でも平均の NEW_POWER_PCT% 離れたら 0。安定性は今の総合と同じ。
+  // 平均は値のある計測だけで出し、値のある計測が 2本未満の項目・値の無い項目は半分。
+  // 平均 = 合計 ÷ 本数 のまま式に入れて、分数のまま足して四捨五入(.5 は切り上げ)
   const NEW_W = [40n, 40n, 15n, 5n];   // 負荷L・負荷H・電力・安定性(合計 100)
-  const NEW_Q = [0.25, 0.75];          // 電力の満点の範囲(下から)
-  const P8 = 8;                         // 電力は平均(1/2 刻み)と 25%・75%(さらに 1/4 刻み)なので 8 倍して整数で比べる
+  const NEW_SPEED_PCT = 3;             // 負荷L・H: 平均からこの % で満点/0
+  const NEW_POWER_PCT = 10;            // 電力: 平均からこの % 離れて 0
 
-  // 行の消費電力 [1e-4 W](L・H の平均、片方だけならその値、無ければ w)。無ければ 0
-  function powerOf(e) {
+  // 行の消費電力 [1e-4 W] の 2 倍(L・H の平均が 1/2 刻みになるので整数にそろえる)。無ければ 0
+  function power2Of(e) {
     const { pl, ph } = powersOf(e);
-    if (pl > 0 && ph > 0) return (pl + ph) / 2;
-    if (pl + ph > 0) return pl + ph;
-    return Math.round(num(e.w) * 10000);
+    if (pl > 0 && ph > 0) return pl + ph;
+    if (pl + ph > 0) return 2 * (pl + ph);
+    return 2 * Math.round(num(e.w) * 10000);
   }
-  // 低い順の値 v の q の点(間はまっすぐ)
-  function quantile(v, q) {
-    const k = (v.length - 1) * q, i = Math.floor(k);
-    return i + 1 < v.length ? v[i] + (k - i) * (v[i + 1] - v[i]) : v[i];
+  const rpmLOf = (e) => Math.round(num(e.rpmL));
+  const rpmHOf = (e) => Math.round(num(e.rpmH));
+  // 値の合計と本数(値のある計測が 2 本未満なら null)
+  function sumOf(rows, f) {
+    const xs = rows.map(f).filter((x) => x > 0);
+    return xs.length >= 2 ? { s: xs.reduce((a, b) => a + b, 0), n: xs.length } : null;
   }
-  // 新総合の基準。balOf が null でない行が 2 本未満なら null
-  function newRefOf(entries) {
+  function newStats(entries) {
     const rows = (entries || []).filter((e) => balOf(e));
     if (rows.length < 2) return null;
-    const span = (xs) => (xs.length ? [Math.min(...xs), Math.max(...xs)] : null);
-    const ls = rows.map((e) => Math.round(num(e.rpmL))).filter((x) => x > 0);
-    const hs = rows.map((e) => Math.round(num(e.rpmH))).filter((x) => x > 0);
-    const ps = rows.map(powerOf).filter((x) => x > 0).sort((a, b) => a - b);
-    const p = ps.length ? [ps[0], quantile(ps, NEW_Q[0]), quantile(ps, NEW_Q[1]), ps[ps.length - 1]] : null;
-    return { l: span(ls), h: span(hs), p };
+    return { rows, l: sumOf(rows, rpmLOf), h: sumOf(rows, rpmHOf), p: sumOf(rows, power2Of) };
   }
-  // 値 v の [lo, hi] での分数(無い・lo = hi なら 1/2)
-  function spanFrac(v, r) {
-    if (!(v > 0) || !r || r[0] === r[1]) return [1, 2];
-    return [Math.min(Math.max(v - r[0], 0), r[1] - r[0]), r[1] - r[0]];
+  // 新総合の平均(負荷L・負荷H は rpm、電力は 1e-4 W)。顔ぶれが 2 本未満なら null、項目ごとに無ければ null
+  function newRefOf(entries) {
+    const st = newStats(entries);
+    if (!st) return null;
+    const avg = (x, k = 1) => (x ? x.s / x.n / k : null);
+    return { l: avg(st.l), h: avg(st.h), p: avg(st.p, 2) };
   }
-  // 電力の分数(整数 ×P8 で計算)
-  function powerFrac(p, r) {
-    if (!(p > 0) || !r) return [1, 2];
-    const [x, mn, q1, q3, mx] = [p, ...r].map((v) => Math.round(v * P8));
-    if (mn === mx) return [1, 2];
-    if (x >= q1 && x <= q3) return [1, 1];
-    if (x < q1) return [Math.max(x - mn, 0), q1 - mn];
-    return [Math.max(mx - x, 0), mx - q3];
+  const clampFrac = (n, d) => [Math.min(Math.max(n, 0), d), d];
+  // 負荷L・H の分数: (v − 平均×(1−a)) ÷ (平均×2a)、平均 = s/n、a = PCT/100 → (100·n·v − (100−PCT)·s) ÷ (2·PCT·s)
+  function speedFrac(v, x) {
+    if (!(v > 0) || !x) return [1, 2];
+    return clampFrac(100 * x.n * v - (100 - NEW_SPEED_PCT) * x.s, 2 * NEW_SPEED_PCT * x.s);
   }
-  // 電力の点 0〜1(テスト・画面用)
-  function newPowerPart(p, r) {
-    const [n, d] = powerFrac(p, r);
+  // 電力の分数: 1 − |v − 平均| ÷ (平均×b) → (PCT·s − 100·|n·v − s|) ÷ (PCT·s)
+  function powerFrac(v, x) {
+    if (!(v > 0) || !x) return [1, 2];
+    return clampFrac(NEW_POWER_PCT * x.s - 100 * Math.abs(x.n * v - x.s), NEW_POWER_PCT * x.s);
+  }
+  // 電力の点 0〜1(テスト・画面用)。p と平均 avg は同じ単位
+  function newPowerPart(p, avg) {
+    const [n, d] = powerFrac(p, { s: avg, n: 1 });
     return n / d;
   }
   // entries = 番号ごとの最新の計測。Map(no → {score, rank, total, parts: {l, h, power, stab}})
   function newScores(entries) {
     const map = new Map();
-    const ref = newRefOf(entries);
-    if (!ref) return map;
-    const out = (entries || []).filter((e) => balOf(e)).map((e) => {
+    const st = newStats(entries);
+    if (!st) return map;
+    const out = st.rows.map((e) => {
       const cv = Math.round(Math.max(num(e.cvL), num(e.cvH)) * Q);
       const fr = [
-        spanFrac(Math.round(num(e.rpmL)), ref.l),
-        spanFrac(Math.round(num(e.rpmH)), ref.h),
-        powerFrac(powerOf(e), ref.p),
+        speedFrac(rpmLOf(e), st.l),
+        speedFrac(rpmHOf(e), st.h),
+        powerFrac(power2Of(e), st.p),
         frac(CV_ZERO - cv, 0, CV_ZERO, cv > 0),
       ];
       const D = fr.reduce((s, [, d]) => s * BigInt(d), 1n);
