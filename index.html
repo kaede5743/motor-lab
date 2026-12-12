@@ -436,7 +436,8 @@
   }
   /* 寿命の見張り: 一番良かった回から寿命の線以上落ちた台の印 */
   .life-tag{display:inline-block;margin-left:6px;padding:0 5px;border-radius:4px;font-size:10px;font-weight:700;
-    font-family:'Noto Sans JP',sans-serif;color:var(--danger);border:1px solid var(--danger);vertical-align:2px;line-height:1.5;}
+    font-family:'Noto Sans JP',sans-serif;color:var(--danger);border:1px solid var(--danger);vertical-align:2px;line-height:1.5;
+    white-space:nowrap;}   /* 番号の列が細い PC 表示でも「寿命?」を1行に */
   td.c-meta .life-tag{margin-left:0;margin-right:4px;vertical-align:0;}
   .md-card.life-over{border-color:var(--danger);}
   .md-card.life-over .md-value{color:var(--danger);}
