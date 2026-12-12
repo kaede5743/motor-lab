@@ -1726,8 +1726,9 @@ function renderRetiredList(retired){
     const last = g.entries[g.entries.length - 1] || {};
     const item = document.createElement('div');
     item.className = 'retired-item';
-    item.innerHTML = `<div class="ri-text"><b>${g.no}</b>${g.retiredAt || ''} 引退・計測${g.entries.length}回・`
-      + `最高 ${fmt(peak.rpm, 0)} → 最後 ${fmt(last.rpm, 0)} rpm${retiredOwnerOf(g) ? '・' + retiredOwnerOf(g) : ''}</div>`;
+    const own = retiredOwnerOf(g);
+    item.innerHTML = `<div class="ri-text"><b>${escapeHtml(g.no)}</b>${escapeHtml(g.retiredAt || '')} 引退・計測${g.entries.length}回・`
+      + `最高 ${escapeHtml(fmt(peak.rpm, 0))} → 最後 ${escapeHtml(fmt(last.rpm, 0))} rpm${own ? '・' + escapeHtml(own) : ''}</div>`;
     if(canEdit){
       const btn = document.createElement('button');
       btn.className = 'edit-btn';
@@ -1746,6 +1747,7 @@ function retireMotor(key, no){
   const list = arr.filter(e => e.no === no);
   if(!list.length) return;
   const entries = sortByDateThenIndex(list, arr);   // 古い→新しい
+  if(editingEntry && list.includes(editingEntry)) exitEditMode();   // 引退させる計測を編集中なら編集をやめる
   db.entries[key] = arr.filter(e => e.no !== no);
   if(!db.retired || typeof db.retired !== 'object') db.retired = {};
   if(!Array.isArray(db.retired[key])) db.retired[key] = [];
@@ -1762,7 +1764,7 @@ function restoreMotor(key, g){
     alert(`${g.no} は今いるモーターに使われています。先にそちらの番号を変えるか引退させてください。`);
     return;
   }
-  if(!confirm(`${g.no}（${g.retiredAt || ''} 引退）を一覧に戻しますか？`)) return;
+  if(!confirm(`${g.no}（${g.retiredAt || ''} 引退）をモーターラボの一覧に戻しますか？\n本体の一覧には戻りません（本体は消した印を外せないため）。`)) return;
   const list = getRetired(key);
   const idx = list.indexOf(g);
   if(idx < 0) return;
@@ -1772,6 +1774,7 @@ function restoreMotor(key, g){
   if(db.deleted && Array.isArray(db.deleted[key])) db.deleted[key] = db.deleted[key].filter(x => !sigs.has(x));
   saveAll(db);
   renderPanel();
+  if(!editingEntry) resetNoField();   // 番号欄に戻した番号が残っていると、次の手入力が戻した台に混ざる
 }
 
 function renderRows(){
@@ -1996,7 +1999,12 @@ function renderRetireRow(no){
   btn.className = 'del-btn';
   btn.textContent = '引退';
   btn.addEventListener('click', () => {
-    if(!confirm(`${no} を引退させますか？\n一覧・順位・総合点から外れ、本体の一覧からも外れます。記録は残り、あとで戻せます。`)) return;
+    const n = getEntries(currentKey).filter(e => e.no === no && deletedSigOf(e)).length;
+    const used = (db.deleted && Array.isArray(db.deleted[currentKey])) ? db.deleted[currentKey].length : 0;
+    const over = used + n > DELETED_KEEP
+      ? `\n\n注意: 消した印が ${DELETED_KEEP} 件を超えます（今 ${used} 件＋${n} 件）。古い印が押し出され、前に消した・引退させた計測が本体の一覧に戻ってくることがあります。`
+      : '';
+    if(!confirm(`${no} を引退させますか？\n一覧・順位・総合点から外れ、本体の一覧からも外れます。記録は目安に残り、モーターラボではあとで戻せます（本体の一覧には戻りません）。${over}`)) return;
     retireMotor(currentKey, no);
     closeModal();
   });
