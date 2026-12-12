@@ -411,6 +411,31 @@
   @media (max-width:640px){
     .summary{grid-template-columns:repeat(2, 1fr);}
   }
+  /* 目安の欄(今いる台+引退した台。点数には使わない) */
+  .guide-box{grid-column:1/-1;}
+  .guide-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px;}
+  .guide-title{font-size:13px;font-weight:700;}
+  .guide-sub{font-size:11px;color:var(--muted);}
+  table.guide-table{width:100%;border-collapse:collapse;font-size:13px;}
+  table.guide-table th, table.guide-table td{padding:5px 6px;border-bottom:1px solid var(--border);text-align:right;white-space:nowrap;}
+  table.guide-table th{font-size:11px;color:var(--muted);font-weight:600;}
+  table.guide-table th:first-child, table.guide-table td:first-child{text-align:left;}
+  table.guide-table td{font-variant-numeric:tabular-nums;}
+  table.guide-table .g-note{color:var(--muted);font-size:11px;font-weight:500;}
+  .guide-foot{margin-top:6px;font-size:11px;color:var(--muted);line-height:1.5;}
+  .retired-toggle{margin-top:10px;padding:5px 10px;font-size:12px;}
+  .retired-list{margin-top:8px;}
+  .retired-item{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid var(--border);font-size:12px;}
+  .retired-item .ri-text{color:var(--muted);}
+  .retired-item .ri-text b{color:var(--text, #e8eaed);font-size:14px;margin-right:6px;}
+  .retired-item button{flex-shrink:0;white-space:nowrap;}
+  @media (max-width:640px){
+    table.guide-table{font-size:12px;}
+    table.guide-table th, table.guide-table td{padding:4px 2px;}
+    table.guide-table td.g-range{white-space:normal;}
+  }
+  .retire-row{margin-top:12px;display:flex;justify-content:flex-end;align-items:center;gap:8px;}
+  .retire-row .retire-note{font-size:11px;color:var(--muted);}
   .rpm-bar-track{
     height:4px;
     background:#262b32;
@@ -1002,6 +1027,7 @@
         <thead><tr id="modal-thead"></tr></thead>
         <tbody id="modal-tbody"></tbody>
       </table>
+      <div class="retire-row" id="retire-row"></div>
     </div>
   </div>
 </div>
@@ -1096,6 +1122,7 @@
 <script src="https://www.gstatic.com/firebasejs/10.13.2/firebase-functions-compat.js"></script>
 <!-- 総合点(速さ50・粘り20・効率20・安定性10)。KaedeSystem 本体と同じ式 -->
 <script src="balance.js"></script>
+<script src="guide.js"></script>
 
 <script>
 /* ---------- Firebase 同期設定 ---------- */
@@ -1202,6 +1229,7 @@ function normalizeDb(d){
   if(!d.sort) d.sort = {};
   if(!d.owners) d.owners = [];
   if(!d.refs || typeof d.refs !== 'object') d.refs = {};   // 総合点の基準(種類ごと。記録から自動で決めて本体へ渡す)
+  if(!d.retired || typeof d.retired !== 'object') d.retired = {};   // 引退したモーター(種類ごとに 1台ずつ {no, retiredAt, entries})
   if(d.schema !== DB_SCHEMA){
     d.entries = {};   // 古い計測はすべて削除（所有者の候補は残す）
     d.sort = {};
@@ -1642,30 +1670,111 @@ function cellMarkup(curVal, prevVal, avgVal, decimals){
   return {cls, html: text + deltaHtml};
 }
 
+// 目安の欄: 今いるモーター(所有者の絞り込みを効かせる)と引退したモーターを合わせて、1台ごとに一番良かった回で集計する
+let showRetired = false;
+function getRetired(key){ return Array.isArray(db.retired && db.retired[key]) ? db.retired[key] : []; }
+function retiredOwnerOf(g){ const l = g.entries[g.entries.length - 1]; return ((l && l.owner) || '').trim(); }
+function getVisibleRetired(key){
+  const list = getRetired(key);
+  return ownerFilter ? list.filter(g => retiredOwnerOf(g) === ownerFilter) : list;
+}
 function renderSummary(avg, rowCount){
   summaryEl.innerHTML = '';
-
-  if(!rowCount){
-    const empty = document.createElement('div');
-    empty.className = 'summary-empty';
-    empty.textContent = 'データがありません（平均を出すには一覧に計測を追加してください）';
-    summaryEl.appendChild(empty);
+  const active = getVisibleRows(currentKey).map(r => ({entries: r.history.slice().reverse()}));
+  const retired = getVisibleRetired(currentKey);
+  const motors = active.concat(retired.map(g => ({entries: g.entries, retired: true})));
+  const box = document.createElement('div');
+  box.className = 'guide-box';
+  if(!motors.length){
+    box.innerHTML = '<div class="summary-empty">データがありません（目安を出すには一覧に計測を追加してください）</div>';
+    summaryEl.appendChild(box);
     return;
   }
-
-  const stats = [
-    {label:'平均 負荷時回転数', value:avg.rpm, decimals:0, unit:'rpm'},
-    {label:'平均 無負荷回転数', value:avg.rpmNl, decimals:0, unit:'rpm'},
-    {label:'平均 消費電力', value:avg.w, decimals:2, unit:'W'}
+  const g = window.MotorGuide ? MotorGuide.guideStats(motors) : {};
+  const items = [
+    ['負荷L', g.rpmL, 0, 'rpm'], ['負荷H', g.rpmH, 0, 'rpm'], ['無負荷', g.rpmNl, 0, 'rpm'],
+    ['消費電力', g.w, 2, 'W'], ['落ち率(H÷L)', g.drop, 1, '%'],
+    ['慣らしの伸び', g.growth, 1, '%', '初回→一番良かった回'], ['引退時の落ち', g.retireDrop, 1, '%', '一番良かった回→最後'],
   ];
+  const cell = (st, d, k) => st ? fmt(st[k], d) : '—';
+  box.innerHTML = `<div class="guide-head"><span class="guide-title">目安（今いる ${active.length}台＋引退 ${retired.length}台）</span>`
+    + `<span class="guide-sub">1台ごとに一番良かった回で集計・点数には使いません</span></div>`
+    + `<table class="guide-table"><thead><tr><th>項目</th><th>平均</th><th>だいたいの範囲</th><th>台数</th></tr></thead><tbody>`
+    + items.map(([label, st, d, unit, note]) => `<tr><td>${label}${note ? `<div class="g-note">${note}</div>` : ''}</td>`
+      + `<td>${cell(st, d, 'avg')} <span class="g-note">${unit}</span></td>`
+      + `<td class="g-range">${st ? `${cell(st, d, 'lo')}〜${cell(st, d, 'hi')}` : '—'}</td>`
+      + `<td>${st ? st.n : 0}</td></tr>`).join('')
+    + `</tbody></table>`
+    + `<div class="guide-foot">だいたいの範囲＝真ん中の半分のモーターが入る範囲（25%〜75%）。引退時の落ちは寿命の目安です。</div>`;
+  if(getRetired(currentKey).length){
+    const tg = document.createElement('button');
+    tg.className = 'retired-toggle';
+    tg.textContent = showRetired ? '引退したモーターを隠す' : `引退も表示（${retired.length}台）`;
+    tg.addEventListener('click', () => { showRetired = !showRetired; renderSummary(); });
+    box.appendChild(tg);
+    if(showRetired) box.appendChild(renderRetiredList(retired));
+  }
+  summaryEl.appendChild(box);
+}
 
-  stats.forEach(s => {
-    const card = document.createElement('div');
-    card.className = 'stat';
-    const valueText = s.value !== null ? fmt(s.value, s.decimals) : '—';
-    card.innerHTML = `<div class="stat-label">${s.label}</div><div class="stat-value">${valueText}<span class="stat-unit">${s.unit}</span></div>`;
-    summaryEl.appendChild(card);
+function renderRetiredList(retired){
+  const wrap = document.createElement('div');
+  wrap.className = 'retired-list';
+  if(!retired.length){ wrap.innerHTML = '<div class="summary-empty">この所有者の引退したモーターはありません</div>'; return wrap; }
+  retired.slice().reverse().forEach(g => {
+    const peak = MotorGuide.peakOf(g.entries) || {};
+    const last = g.entries[g.entries.length - 1] || {};
+    const item = document.createElement('div');
+    item.className = 'retired-item';
+    const own = retiredOwnerOf(g);
+    item.innerHTML = `<div class="ri-text"><b>${escapeHtml(g.no)}</b>${escapeHtml(g.retiredAt || '')} 引退・計測${g.entries.length}回・`
+      + `最高 ${escapeHtml(fmt(peak.rpm, 0))} → 最後 ${escapeHtml(fmt(last.rpm, 0))} rpm${own ? '・' + escapeHtml(own) : ''}</div>`;
+    if(canEdit){
+      const btn = document.createElement('button');
+      btn.className = 'edit-btn';
+      btn.textContent = '戻す';
+      btn.addEventListener('click', () => restoreMotor(currentKey, g));
+      item.appendChild(btn);
+    }
+    wrap.appendChild(item);
   });
+  return wrap;
+}
+
+// その番号の計測を全部まとめて引退させる(一覧・順位・総合点から外し、記録は残す。本体の一覧からも外すため削除の印も足す)
+function retireMotor(key, no){
+  const arr = getEntries(key);
+  const list = arr.filter(e => e.no === no);
+  if(!list.length) return;
+  const entries = sortByDateThenIndex(list, arr);   // 古い→新しい
+  if(editingEntry && list.includes(editingEntry)) exitEditMode();   // 引退させる計測を編集中なら編集をやめる
+  db.entries[key] = arr.filter(e => e.no !== no);
+  if(!db.retired || typeof db.retired !== 'object') db.retired = {};
+  if(!Array.isArray(db.retired[key])) db.retired[key] = [];
+  db.retired[key].push({no, retiredAt: todayStr(), entries});
+  entries.forEach(e => rememberDeleted(key, e));
+  saveAll(db);
+  renderPanel();
+  if(!(typeof editingEntry !== 'undefined' && editingEntry)) resetNoField();
+}
+
+// 引退を取り消して一覧に戻す(同じ番号が今いるときは戻さない)
+function restoreMotor(key, g){
+  if(getEntries(key).some(e => e.no === g.no)){
+    alert(`${g.no} は今いるモーターに使われています。先にそちらの番号を変えるか引退させてください。`);
+    return;
+  }
+  if(!confirm(`${g.no}（${g.retiredAt || ''} 引退）をモーターラボの一覧に戻しますか？\n本体の一覧には戻りません（本体は消した印を外せないため）。`)) return;
+  const list = getRetired(key);
+  const idx = list.indexOf(g);
+  if(idx < 0) return;
+  list.splice(idx, 1);
+  g.entries.forEach(e => getEntries(key).push(e));
+  const sigs = new Set(g.entries.map(deletedSigOf).filter(Boolean));
+  if(db.deleted && Array.isArray(db.deleted[key])) db.deleted[key] = db.deleted[key].filter(x => !sigs.has(x));
+  saveAll(db);
+  renderPanel();
+  if(!editingEntry) resetNoField();   // 番号欄に戻した番号が残っていると、次の手入力が戻した台に混ざる
 }
 
 function renderRows(){
@@ -1875,7 +1984,32 @@ function openHistoryModal(no){
   if(!row) return;
   modalTitle.textContent = `${no} の計測履歴（全${row.count}回）`;
   renderModalTable(no);
+  renderRetireRow(no);
   modalBackdrop.style.display = 'flex';
+}
+
+const retireRowEl = document.getElementById('retire-row');
+function renderRetireRow(no){
+  retireRowEl.innerHTML = '';
+  if(!canEdit) return;
+  const note = document.createElement('span');
+  note.className = 'retire-note';
+  note.textContent = '寿命のモーターは引退させると一覧から外れます（記録は目安に残ります）';
+  const btn = document.createElement('button');
+  btn.className = 'del-btn';
+  btn.textContent = '引退';
+  btn.addEventListener('click', () => {
+    const n = getEntries(currentKey).filter(e => e.no === no && deletedSigOf(e)).length;
+    const used = (db.deleted && Array.isArray(db.deleted[currentKey])) ? db.deleted[currentKey].length : 0;
+    const over = used + n > DELETED_KEEP
+      ? `\n\n注意: 消した印が ${DELETED_KEEP} 件を超えます（今 ${used} 件＋${n} 件）。古い印が押し出され、前に消した・引退させた計測が本体の一覧に戻ってくることがあります。`
+      : '';
+    if(!confirm(`${no} を引退させますか？\n一覧・順位・総合点から外れ、本体の一覧からも外れます。記録は目安に残り、モーターラボではあとで戻せます（本体の一覧には戻りません）。${over}`)) return;
+    retireMotor(currentKey, no);
+    closeModal();
+  });
+  retireRowEl.appendChild(note);
+  retireRowEl.appendChild(btn);
 }
 
 function closeModal(){
