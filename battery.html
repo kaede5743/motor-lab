@@ -140,6 +140,7 @@
 <script src="battery.js"></script>
 <script src="battery_sdlog_import.js"></script>
 <script src="battery_feat.js"></script>
+<script src="battery_devcurve.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.13.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.13.2/firebase-firestore-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.13.2/firebase-auth-compat.js"></script>
@@ -172,7 +173,9 @@ let selected = null;   // 開いている電池の番号
 let docRef = null;
 
 /* ---------- 充電の形と指標(kaedeBatteryLab/curve_<日時> と kaedeBatteryLab/feat) ---------- */
-const SD = window.BatterySdImport, FT = window.BatteryFeat;
+const SD = window.BatterySdImport, FT = window.BatteryFeat, DC = window.BatteryDevCurve;
+// 形から指標。本体の形(src 'dev')は休ませた電圧・内部抵抗のすぐの分/遅れの分なども出す
+const featOfCurve = (curve, why) => (curve && curve.src === 'dev' ? { ...FT.features(curve, why), ...DC.devFeatures(curve) } : FT.features(curve, why));
 let feat = { items: {} };     // 日時の数字 14桁 → 指標(src: 'sd' | 'dev'、cv)
 let featRef = null;
 const demoCurves = new Map();
@@ -184,6 +187,8 @@ const AXES = [
   ['platRiseMv', '平らな部分の上がり mV', 0], ['peakMv', 'ピークの電圧 mV', 0], ['dropMv', '止めたときの下がり mV', 1],
   ['tRise', '温度の上がり(全体) ℃', 1], ['tLast3', '最後の 3分の温度の上がり ℃', 1], ['tRateMax', '温度の上がる速さの最大 ℃/分', 2],
   ['tEnd', '止めたときの温度 ℃', 1],
+  ['v0', '始める前の電圧 mV(本体)', 0], ['restDrop60Mv', '休ませて 60秒の下がり mV(本体)', 1],
+  ['irFastMohm', '内部抵抗 すぐの分 mΩ(本体)', 1], ['irSlowMohm', '内部抵抗 遅れの分 mΩ(本体)', 1],
 ];
 const WHY_COLOR = { PEAK: 'var(--good)', VMAX: 'var(--danger)', FLAT: 'var(--orange)', RE: 'var(--muted)' };
 const keyOf = (r) => SD.dtKey(r.dt);
@@ -200,7 +205,8 @@ async function putCurve(key, curve) {
 async function getCurve(key) {
   if (DEMO) return demoCurves.get(key) || null;
   const snap = await firebase.firestore().collection('kaedeBatteryLab').doc('curve_' + key).get();
-  return snap.exists ? JSON.parse(snap.get('payload') || 'null') : null;
+  const c = snap.exists ? JSON.parse(snap.get('payload') || 'null') : null;
+  return c && Array.isArray(c.lines) ? DC.fromLines(c) : c;   // 本体の形はファイルの行のまま置いてある
 }
 async function delCurve(key) {
   if (DEMO) { demoCurves.delete(key); return; }
@@ -282,6 +288,7 @@ function scatterPoints(slope) {
   const val = (r, k) => {
     if (k === 'ir') return r.sus ? null : BL.irAt25(r, slope);
     if (k === 'mah') return typeof r.mah === 'number' && r.mah > 0 ? r.mah : null;
+    if (k === 'v0') return typeof r.v0 === 'number' && r.v0 > 0 ? r.v0 : null;   // 記録の列(本体 2026-12-13 から)
     const f = featOf(keyOf(r));
     return f && typeof f[k] === 'number' ? f[k] : null;
   };
@@ -405,7 +412,7 @@ async function redoFeat() {
   for (const k of keys) {
     const curve = await getCurve(k);
     const r = byKey.get(k);
-    if (curve) out[k] = { ...FT.features(curve, r ? r.why : ''), src: feat.items[k].src, cv: feat.items[k].cv };
+    if (curve) out[k] = { ...featOfCurve(curve, r ? r.why : ''), src: feat.items[k].src, cv: feat.items[k].cv };
     setStatus(`指標を計算し直しています ${++done}/${keys.length}`);
   }
   await updateFeat((p) => { for (const [k, v] of Object.entries(out)) p.items[k] = v; }, `指標を ${Object.keys(out).length} 件計算し直しました`);
@@ -435,7 +442,7 @@ async function computePending() {
       if (!r) continue;   // 記録がまだ読めていない(読めたらもう一度呼ばれる)
       const curve = await getCurve(k);
       if (!curve) continue;
-      out[k] = { ...FT.features(curve, r.why), src: curve.src || 'sd', cv: Number.isInteger(curve.cv) ? curve.cv : 0 };
+      out[k] = { ...featOfCurve(curve, r.why), src: curve.src || 'sd', cv: Number.isInteger(curve.cv) ? curve.cv : 0 };
     }
     if (Object.keys(out).length) {
       await updateFeat((p) => { for (const [k, v] of Object.entries(out)) if (p.items[k] && p.items[k].pending) p.items[k] = v; },
@@ -483,6 +490,10 @@ function featList(f) {
   const it = [['入りきり', f.full ? FT.FULL_TEXT[f.full] : '—'], ['下がり', fmt(f.dropMv) + ' mV'], ['平らな部分', fmt(f.platMv, 0) + ' mV'],
     ['その上がり', fmt(f.platRiseMv, 0) + ' mV'], ['温度', `${fmt(f.t0)} → ${fmt(f.tEnd)} ℃`], ['最後の 3分', fmt(f.tLast3) + ' ℃'],
     ['上がる速さの最大', fmt(f.tRateMax, 2) + ' ℃/分'], ['もと', f.src === 'dev' ? '本体' : 'SD のログ']];
+  if (f.src === 'dev') {   // 本体の形だけにある値
+    it.push(['休ませて 60秒の下がり', fmt(f.restDrop60Mv) + ' mV'], ['120秒', fmt(f.restDrop120Mv) + ' mV'],
+      ['内部抵抗 すぐの分', fmt(f.irFastMohm) + ' mΩ'], ['遅れの分', fmt(f.irSlowMohm) + ' mΩ'], ['上がり方', fmt(f.jumpMv, 0) + ' mV']);
+  }
   return `<div class="feat-list">${it.map(([k, v]) => `<span>${k} <b>${esc(v)}</b></span>`).join('')}</div>`;
 }
 
@@ -651,6 +662,22 @@ function demoCurve(r) {
   return { schema: 1, dt: r.dt, src: 'sd', cv: 0, file: 'demo', irFrom: rows.length, rows };
 }
 
+// 見本: 本体の形のファイルの行(1秒ごと・内部抵抗 3回・休ませた電圧 2分)
+function demoDevLines(r) {
+  const c = demoCurve(r), L = [`H,${r.no},${r.dt},2000,17730,30`, 'J,14020,15750,17730'];
+  for (const x of c.rows) L.push(`C,${x[0]},${Math.round(x[1] * 10)},${Math.round(x[1] * 10) - 8},${Math.round(x[1] * 10) + 8},${x[2]},${x[3]},${x[4] ?? ''},0`);
+  const top = Math.round(c.rows[c.rows.length - 1][1] * 10);
+  L.push(`S,${c.rows.length - 1},${r.why},${top},${top + 20},30`);
+  let ms = 0;
+  for (let k = 0; k < 3; k++) {
+    for (let i = 0; i < 40; i++, ms += 100) L.push(`I,${ms},${top + 300},2000,${k},1`);
+    for (let i = 0; i < 30; i++, ms += 100) L.push(`I,${ms},${top + 300 - 1300 - i * 6},500,${k},0`);
+  }
+  for (let i = 0; i < 13; i++) L.push(`R,${i * 10},${top - 400 - Math.round(150 * (1 - Math.exp(-i / 3)))},${300 - i}`);
+  L.push('E,TIME');
+  return { schema: 1, dt: r.dt, src: 'dev', cv: 1, file: 'demo', lines: L };
+}
+
 if (DEMO) {
   data = demoData();
   for (const r of data.recs) {
@@ -662,7 +689,9 @@ if (DEMO) {
   // スマホから届いた形(計算前)と、ログが無かった記録の見本
   const shown = data.recs.filter((r) => r.why !== 'RE' && r.mah);
   if (shown.length > 2) {
-    feat.items[keyOf(shown[shown.length - 1])] = { pending: true, src: 'sd', cv: 0 };
+    const k1 = keyOf(shown[shown.length - 1]);
+    demoCurves.set(k1, DC.fromLines(demoDevLines(shown[shown.length - 1])));   // 本体の形のファイル(計算前)
+    feat.items[k1] = { pending: true, src: 'dev', cv: 1 };
     const k2 = keyOf(shown[shown.length - 2]);
     demoCurves.delete(k2);
     feat.items[k2] = { none: 'nolog' };
