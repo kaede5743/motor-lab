@@ -56,6 +56,14 @@
   .legend{display:flex;gap:16px;font-size:12px;color:var(--muted);}
   .legend i{display:inline-block;width:14px;height:3px;vertical-align:middle;margin-right:4px;border-radius:2px;}
   .empty{color:var(--muted);font-size:14px;padding:12px 0;}
+  .tag{display:inline-block;font-size:11px;padding:1px 6px;border-radius:6px;background:var(--panel-2);border:1px solid var(--border);}
+  .tag.A{color:var(--good);} .tag.B{color:var(--text);} .tag.C{color:var(--danger);} .tag.D{color:var(--orange);}
+  .row-tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:6px 0 10px;}
+  .row-tools select{background:var(--panel-2);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:6px 8px;font-size:13px;font-family:inherit;}
+  .file-btn{position:relative;overflow:hidden;}
+  .file-btn input{position:absolute;inset:0;opacity:0;cursor:pointer;}
+  .feat-list{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:12px;color:var(--muted);margin:4px 0 10px;}
+  .feat-list b{color:var(--text);font-weight:500;}
   .auth-overlay{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:var(--bg);z-index:10;padding:16px;}
   .auth-box{max-width:420px;width:100%;text-align:center;}
   .auth-title{font-size:22px;font-weight:900;margin:0 0 8px;}
@@ -96,6 +104,33 @@
     <p class="note"><button class="btn del" data-act="clearAll">記録を全部消す(メモ・生産年は残す)</button></p>
   </section>
   <section class="panel">
+    <h2>止め方と内部抵抗</h2>
+    <div id="reason-ir"></div>
+    <p class="note">内部抵抗(25℃)の低い・中・高の 3つに分け、止めた理由の数と入った量の平均を並べます。抵抗の低い電池ほど「ピーク以外」で止まっていれば、本体の止め方(電圧の上限)で早めに止まっている疑いがあります。入った量は充電の前の残りでも変わるので目安です。接触の疑いの回・測るだけの回は入れません。</p>
+  </section>
+  <section class="panel">
+    <h2>電池どうしを比べる</h2>
+    <div class="row-tools">
+      <button class="btn" data-preset="ir,mah">抵抗 × 量</button>
+      <button class="btn" data-preset="ir,tLast3">抵抗 × 最後の温度</button>
+      <button class="btn" data-preset="ir,platMv">抵抗 × 電圧の高さ</button>
+      <span>横 <select id="ax-x"></select></span><span>縦 <select id="ax-y"></select></span>
+    </div>
+    <div id="scatter"></div>
+    <p class="note" id="scatter-note"></p>
+  </section>
+  <section class="panel">
+    <h2>充電の形を読み込む(SD のログ)</h2>
+    <div class="row-tools">
+      <label class="btn file-btn">フォルダーを選ぶ(/kaede)<input type="file" id="sd-dir" webkitdirectory multiple></label>
+      <label class="btn file-btn">ファイルを選ぶ<input type="file" id="sd-files" accept=".csv" multiple></label>
+      <button class="btn" id="sd-save" style="display:none;"></button>
+      <button class="btn" id="feat-redo" style="display:none;">指標を計算し直す</button>
+    </div>
+    <div id="sd-result"></div>
+    <p class="note">本体の SD カードをパソコンで開き、<b>/kaede</b> のフォルダーを選びます。充電ごとのログ(/kaede/日時.csv)のうち 1本の満充電の回を、記録と結びつけて「充電の形」として残します(日時が 90秒以内・量が 15mAh 以内の記録がちょうど 1つのとき)。読むのはこのブラウザの中だけで、結びつかなかったファイルはどこにも送りません。温度は NCIR を付けてからのログにだけあります。</p>
+  </section>
+  <section class="panel">
     <h2>ペアの候補</h2>
     <div id="pairs"></div>
     <p class="note">25℃に直した信頼できる最新の回(ピークか測るだけで、接触の疑いのない回)で比べます。差の小さい組から順に取ります。ペアは同じ生産年(メモの先頭「26-050C」の 26)どうしだけで、年を書いていない電池は出しません。本体と同じ決め方です。</p>
@@ -103,6 +138,8 @@
 </main>
 
 <script src="battery.js"></script>
+<script src="battery_sdlog_import.js"></script>
+<script src="battery_feat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.13.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.13.2/firebase-firestore-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.13.2/firebase-auth-compat.js"></script>
@@ -133,6 +170,55 @@ function setStatus(text, cls) { const el = $('sync-status'); el.textContent = '�
 let data = { schema: 1, recs: [], memos: {}, deleted: [] };
 let selected = null;   // 開いている電池の番号
 let docRef = null;
+
+/* ---------- 充電の形と指標(kaedeBatteryLab/curve_<日時> と kaedeBatteryLab/feat) ---------- */
+const SD = window.BatterySdImport, FT = window.BatteryFeat;
+let feat = { items: {} };     // 日時の数字 14桁 → 指標(src: 'sd' | 'dev'、cv)
+let featRef = null;
+const demoCurves = new Map();
+let sdRows = [], sdSkipped = 0;
+let axX = 'ir', axY = 'mah';
+let curveOpen = null;         // {key, curve}
+const AXES = [
+  ['ir', '内部抵抗 25℃ mΩ', 1], ['mah', '入った量 mAh', 0], ['platMv', '平らな部分の電圧 mV', 0],
+  ['platRiseMv', '平らな部分の上がり mV', 0], ['peakMv', 'ピークの電圧 mV', 0], ['dropMv', '止めたときの下がり mV', 1],
+  ['tRise', '温度の上がり(全体) ℃', 1], ['tLast3', '最後の 3分の温度の上がり ℃', 1], ['tRateMax', '温度の上がる速さの最大 ℃/分', 2],
+  ['tEnd', '止めたときの温度 ℃', 1],
+];
+const WHY_COLOR = { PEAK: 'var(--good)', VMAX: 'var(--danger)', FLAT: 'var(--orange)', RE: 'var(--muted)' };
+const keyOf = (r) => SD.dtKey(r.dt);
+const normalizeFeat = (p) => ({ items: p && p.items && typeof p.items === 'object' ? p.items : {} });
+
+async function putCurve(key, curve) {
+  if (DEMO) { demoCurves.set(key, curve); return; }
+  await firebase.firestore().collection('kaedeBatteryLab').doc('curve_' + key).set({ payload: JSON.stringify(curve), updatedAt: Date.now() });
+}
+async function getCurve(key) {
+  if (DEMO) return demoCurves.get(key) || null;
+  const snap = await firebase.firestore().collection('kaedeBatteryLab').doc('curve_' + key).get();
+  return snap.exists ? JSON.parse(snap.get('payload') || 'null') : null;
+}
+async function delCurve(key) {
+  if (DEMO) { demoCurves.delete(key); return; }
+  await firebase.firestore().collection('kaedeBatteryLab').doc('curve_' + key).delete();
+}
+async function updateFeat(fn, okText) {
+  if (DEMO) { fn(feat); render(); if (okText) setStatus(okText + '(見本)', 'ok'); return true; }
+  try {
+    await firebase.firestore().runTransaction(async (tx) => {
+      const snap = await tx.get(featRef);
+      const p = normalizeFeat(snap.exists ? JSON.parse(snap.get('payload') || '{}') : {});
+      fn(p);
+      tx.set(featRef, { payload: JSON.stringify(p), updatedAt: Date.now() });
+    });
+    if (okText) setStatus(okText, 'ok');
+    return true;
+  } catch (e) {
+    console.warn('指標を保存できませんでした', e);
+    setStatus('指標を保存できませんでした', 'error');
+    return false;
+  }
+}
 
 function normalize(p) {
   return {
@@ -167,7 +253,195 @@ function render() {
   $('pairs').innerHTML = ps.length
     ? `<div class="pairs">${ps.map((p, i) => `<div class="pair">${i === 0 ? '<b>おすすめ</b> ' : ''}No.${p.a} と No.${p.b} <span class="num">差 ${fmt(p.diff)} mΩ</span></div>`).join('')}</div>`
     : '<div class="empty">同じ生産年で信頼できる記録のある電池が 2本そろうと出ます。年はメモの先頭に「26-」のように書きます。</div>';
+  renderReasonIr(slope);
+  renderScatter(slope);
+  renderSd();
   renderDetail(slope);
+}
+
+function renderReasonIr(slope) {
+  const items = data.recs.filter((r) => !r.sus).map((r) => ({ ir: BL.irAt25(r, slope), why: r.why, mah: r.mah }));
+  const t = FT.reasonByIr(items);
+  const el = $('reason-ir');
+  if (!t.length) { el.innerHTML = '<div class="empty">内部抵抗を測れた記録が 3回以上になると出ます。</div>'; return; }
+  const names = ['低い', '中', '高い'];
+  let h = '<div class="tbl-wrap"><table><thead><tr><th>内部抵抗</th><th>回数</th><th>ピーク</th><th>電圧上限</th><th>伸びない</th><th>ピーク以外</th><th>量 mAh<br>(ピークの回)</th><th>量 mAh<br>(全部)</th></tr></thead><tbody>';
+  t.forEach((b, i) => {
+    h += `<tr><td><b>${names[i] || ''}</b> <span class="num">${fmt(b.lo)}〜${fmt(b.hi)}</span></td><td class="num">${b.n}</td><td class="num">${b.peak}</td>
+      <td class="num">${b.vmax}</td><td class="num">${b.flat}</td><td class="num">${b.notPeakPct}%</td><td class="num">${b.mahPeak ?? '—'}</td><td class="num">${b.mahAll ?? '—'}</td></tr>`;
+  });
+  el.innerHTML = h + '</tbody></table></div>';
+}
+
+// 散らばり図の点: 記録ごと。内部抵抗は 25℃に直した値(接触の疑いの回は外す)、量は記録の値、ほかは指標
+function scatterPoints(slope) {
+  const val = (r, k) => {
+    if (k === 'ir') return r.sus ? null : BL.irAt25(r, slope);
+    if (k === 'mah') return typeof r.mah === 'number' && r.mah > 0 ? r.mah : null;
+    const f = feat.items[keyOf(r)];
+    return f && typeof f[k] === 'number' ? f[k] : null;
+  };
+  return data.recs.map((r) => ({ r, x: val(r, axX), y: val(r, axY) })).filter((p) => p.x !== null && p.y !== null);
+}
+
+function renderScatter(slope) {
+  for (const [id, cur] of [['ax-x', axX], ['ax-y', axY]]) {
+    const el = $(id);
+    if (!el.options.length) el.innerHTML = AXES.map(([k, t]) => `<option value="${k}">${esc(t)}</option>`).join('');
+    el.value = cur;
+  }
+  const pts = scatterPoints(slope);
+  const nCurve = Object.keys(feat.items).length;
+  $('scatter-note').textContent = `点は 1回の満充電(色 = 止めた理由)。内部抵抗と量のほかは充電の形から出す値なので、形のある記録(${nCurve} 件)だけ出ます。点を押すとその電池を開きます。`;
+  const el = $('scatter');
+  if (pts.length < 2) { el.innerHTML = '<div class="empty">この組み合わせで出せる記録が 2つ以上になると出ます。充電の形の値は、下の「充電の形を読み込む」で SD のログを読むと出ます。</div>'; return; }
+  const W = 640, H = 300, L = 52, R = 16, T = 12, B = 34;
+  const ext = (a) => { let lo = Math.min(...a), hi = Math.max(...a); if (hi - lo < 1e-9) { lo -= 1; hi += 1; } const p = (hi - lo) * 0.08; return [lo - p, hi + p]; };
+  const [x0, x1] = ext(pts.map((p) => p.x)), [y0, y1] = ext(pts.map((p) => p.y));
+  const x = (v) => L + ((v - x0) / (x1 - x0)) * (W - L - R), y = (v) => T + (1 - (v - y0) / (y1 - y0)) * (H - T - B);
+  const ax = (k) => AXES.find((a) => a[0] === k);
+  const [, xt, xd] = ax(axX), [, yt, yd] = ax(axY);
+  let g = `<line x1="${L}" y1="${H - B}" x2="${W - R}" y2="${H - B}" stroke="var(--border)"/><line x1="${L}" y1="${T}" x2="${L}" y2="${H - B}" stroke="var(--border)"/>`;
+  g += `<text x="${L}" y="${H - B + 14}">${x0.toFixed(xd)}</text><text x="${W - R}" y="${H - B + 14}" text-anchor="end">${x1.toFixed(xd)}</text>`;
+  g += `<text x="${(L + W - R) / 2}" y="${H - 4}" text-anchor="middle">${esc(xt)}</text>`;
+  g += `<text x="${L - 6}" y="${T + 10}" text-anchor="end">${y1.toFixed(yd)}</text><text x="${L - 6}" y="${H - B}" text-anchor="end">${y0.toFixed(yd)}</text>`;
+  g += `<text x="${L + 6}" y="${T + 10}">${esc(yt)}</text>`;
+  for (const p of pts) {
+    g += `<circle cx="${x(p.x).toFixed(1)}" cy="${y(p.y).toFixed(1)}" r="4.5" fill="${WHY_COLOR[p.r.why] || 'var(--blue)'}" fill-opacity=".8" data-no="${p.r.no}" style="cursor:pointer">
+      <title>No.${p.r.no} ${esc(shortDt(p.r.dt))} ${esc(REASON[p.r.why] || p.r.why || '')}: ${p.x.toFixed(xd)} / ${p.y.toFixed(yd)}</title></circle>`;
+  }
+  el.innerHTML = `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="散らばり図">${g}</svg>
+    <div class="legend">${Object.entries({ PEAK: 'ピーク', VMAX: '電圧上限', FLAT: '伸びなくなった' }).map(([k, t]) => `<span><i style="background:${WHY_COLOR[k]}"></i>${t}</span>`).join('')}</div>`;
+}
+
+/* ---------- SD のログの読み込み ---------- */
+const SD_REASON = { clock: '時計なし', pack: '2本の充電', empty: '満充電ではない', format: '形が違う' };
+async function readSdFiles(list) {
+  const all = [...list];
+  const files = all.filter((f) => /\d{8}_\d{6}\.csv$/i.test(f.name) || /^cycle_\d+\.csv$/i.test(f.name));
+  sdSkipped = all.length - files.length;
+  sdRows = [];
+  setStatus(`ログを読んでいます(${files.length} 件)`);
+  for (const f of files) {
+    try {
+      const log = SD.parseLog(await f.text(), f.webkitRelativePath || f.name);
+      const m = log.ok ? SD.matchLog(log, data.recs) : null;
+      sdRows.push({ log, m, pick: m && m.status === 'match' ? m.rec : null });
+    } catch (e) {
+      sdRows.push({ log: { ok: false, reason: 'format', file: f.name }, m: null, pick: null });
+    }
+  }
+  sdRows.sort((a, b) => String(b.log.startDt || b.log.file).localeCompare(String(a.log.startDt || a.log.file)));
+  setStatus(`ログを ${files.length} 件読みました`, 'ok');
+  renderSd();
+}
+const sdTodo = () => sdRows.filter((x) => x.pick && !feat.items[keyOf(x.pick)]);
+
+function renderSd() {
+  const el = $('sd-result');
+  const stale = Object.values(feat.items).some((f) => f.ver !== FT.FEAT_VER);
+  $('feat-redo').style.display = stale ? '' : 'none';
+  if (!sdRows.length) { el.innerHTML = ''; $('sd-save').style.display = 'none'; return; }
+  const cnt = {};
+  let h = '<div class="tbl-wrap"><table><thead><tr><th>ログ</th><th>判定</th><th>結びつけた記録</th></tr></thead><tbody>';
+  sdRows.forEach((x, i) => {
+    let st, rec = '';
+    if (!x.log.ok) st = SD_REASON[x.log.reason] || x.log.reason;
+    else if (x.m.status === 'none') st = '記録なし';
+    else if (x.m.status === 'multi' && !x.pick) {
+      st = '決められない';
+      rec = `<select data-sdpick="${i}"><option value="">選ぶ</option>${x.m.cands.map((r, j) => `<option value="${j}">No.${r.no} ${esc(shortDt(r.dt))} ${r.mah}mAh</option>`).join('')}</select>`;
+    } else {
+      const f = feat.items[keyOf(x.pick)];
+      st = f ? (f.src === 'dev' ? '本体の形あり' : '登録済み') : '結びつけた';
+      rec = `No.${x.pick.no} ${esc(shortDt(x.pick.dt))} ${x.pick.mah}mAh ${esc(REASON[x.pick.why] || x.pick.why || '')}`;
+    }
+    cnt[st] = (cnt[st] || 0) + 1;
+    const name = String(x.log.file || '').split('/').pop();
+    h += `<tr><td class="num">${esc(name)}</td><td>${esc(st)}${x.log.ok && !x.log.hasTemp ? ' <span class="note">温度なし</span>' : ''}</td><td>${rec}</td></tr>`;
+  });
+  const sum = Object.entries(cnt).map(([k, v]) => `${k} ${v}`).join('・') + (sdSkipped ? `・ログでないファイル ${sdSkipped}` : '');
+  el.innerHTML = `<p class="note">${esc(sum)}</p>` + h + '</tbody></table></div>';
+  const n = sdTodo().length;
+  $('sd-save').style.display = n ? '' : 'none';
+  $('sd-save').textContent = `${n} 件を登録`;
+}
+
+async function saveSd() {
+  const todo = sdTodo();
+  if (!todo.length) return;
+  $('sd-save').disabled = true;
+  const add = {};
+  let done = 0;
+  try {
+    for (const x of todo) {
+      const curve = SD.toCurve(x.log, x.pick);
+      const key = keyOf(x.pick);
+      await putCurve(key, curve);
+      add[key] = { ...FT.features(curve, x.pick.why), src: 'sd', cv: 0 };
+      done++;
+      setStatus(`充電の形を登録しています ${done}/${todo.length}`);
+    }
+  } catch (e) {
+    console.warn('充電の形を保存できませんでした', e);
+    setStatus(`充電の形を保存できませんでした(${done} 件まで)`, 'error');
+  }
+  if (done) await updateFeat((p) => { Object.assign(p.items, add); }, `充電の形を ${done} 件登録しました`);
+  $('sd-save').disabled = false;
+  renderSd();
+}
+
+// 式(FEAT_VER)を変えたあと: 全部の形を読み直して計算し直す
+async function redoFeat() {
+  const keys = Object.keys(feat.items);
+  const byKey = new Map(data.recs.map((r) => [keyOf(r), r]));
+  const out = {};
+  let done = 0;
+  for (const k of keys) {
+    const curve = await getCurve(k);
+    const r = byKey.get(k);
+    if (curve) out[k] = { ...FT.features(curve, r ? r.why : ''), src: feat.items[k].src, cv: feat.items[k].cv };
+    setStatus(`指標を計算し直しています ${++done}/${keys.length}`);
+  }
+  await updateFeat((p) => { for (const [k, v] of Object.entries(out)) p.items[k] = v; }, `指標を ${Object.keys(out).length} 件計算し直しました`);
+}
+
+/* ---------- 充電の形のグラフ(横 = 入った量、縦 = 電圧と温度) ---------- */
+function curveSvg(curve, f) {
+  const end = Number.isInteger(curve.irFrom) ? curve.irFrom : curve.rows.length;
+  const rows = curve.rows.slice(0, end);
+  if (rows.length < 2) return '<div class="empty">形の行が足りません。</div>';
+  const W = 640, H = 240, L = 48, R = 40, T = 12, B = 26;
+  const qx = rows[rows.length - 1][3] / 10 || 1;
+  const x = (r) => L + (r[3] / 10 / qx) * (W - L - R);
+  const mv = rows.map((r) => r[1]);
+  let lo = Math.min(...mv), hi = Math.max(...mv); const pv = (hi - lo) * 0.08 || 5; lo -= pv; hi += pv;
+  const yv = (v) => T + (1 - (v - lo) / (hi - lo)) * (H - T - B);
+  const tr = rows.filter((r) => Number.isFinite(r[4]));
+  let g = `<line x1="${L}" y1="${H - B}" x2="${W - R}" y2="${H - B}" stroke="var(--border)"/>`;
+  g += `<text x="${L - 6}" y="${T + 10}" text-anchor="end">${hi.toFixed(0)}</text><text x="${L - 6}" y="${H - B}" text-anchor="end">${lo.toFixed(0)}</text>`;
+  g += `<text x="${L}" y="${H - 8}">0</text><text x="${W - R}" y="${H - 8}" text-anchor="end">${qx.toFixed(0)} mAh</text>`;
+  const step = Math.max(1, Math.floor(rows.length / 600));
+  const path = (sel, yf) => sel.filter((_, i) => i % step === 0 || i === sel.length - 1).map((r, i) => `${i ? 'L' : 'M'}${x(r).toFixed(1)},${yf(r).toFixed(1)}`).join('');
+  g += `<path d="${path(rows, (r) => yv(r[1]))}" fill="none" stroke="var(--yellow)" stroke-width="1.6"/>`;
+  if (tr.length >= 2) {
+    const ts = tr.map((r) => r[4] / 10);
+    let tlo = Math.min(...ts), thi = Math.max(...ts); if (thi - tlo < 2) { tlo -= 1; thi += 1; }
+    const yt = (r) => T + (1 - (r[4] / 10 - tlo) / (thi - tlo)) * (H - T - B);
+    g += `<path d="${path(tr, yt)}" fill="none" stroke="var(--blue)" stroke-width="1.4"/>`;
+    g += `<text x="${W - R + 6}" y="${T + 10}">${thi.toFixed(0)}℃</text><text x="${W - R + 6}" y="${H - B}">${tlo.toFixed(0)}℃</text>`;
+  }
+  if (f && typeof f.peakMv === 'number') g += `<line x1="${L}" y1="${yv(f.peakMv).toFixed(1)}" x2="${W - R}" y2="${yv(f.peakMv).toFixed(1)}" stroke="var(--good)" stroke-dasharray="4 4" stroke-opacity=".6"/>`;
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="充電の形">${g}</svg>
+    <div class="legend"><span><i style="background:var(--yellow)"></i>電圧 mV</span><span><i style="background:var(--blue)"></i>電池の温度 ℃</span><span><i style="background:var(--good)"></i>ピーク(10秒平均)</span></div>`;
+}
+
+function featList(f) {
+  if (!f) return '';
+  const it = [['入りきり', f.full ? FT.FULL_TEXT[f.full] : '—'], ['下がり', fmt(f.dropMv) + ' mV'], ['平らな部分', fmt(f.platMv, 0) + ' mV'],
+    ['その上がり', fmt(f.platRiseMv, 0) + ' mV'], ['温度', `${fmt(f.t0)} → ${fmt(f.tEnd)} ℃`], ['最後の 3分', fmt(f.tLast3) + ' ℃'],
+    ['上がる速さの最大', fmt(f.tRateMax, 2) + ' ℃/分'], ['もと', f.src === 'dev' ? '本体' : 'SD のログ']];
+  return `<div class="feat-list">${it.map(([k, v]) => `<span>${k} <b>${esc(v)}</b></span>`).join('')}</div>`;
 }
 
 function chartSvg(recs, slope) {
@@ -206,7 +480,8 @@ function renderDetail(slope) {
     </div>
     <div class="memo-row"><input id="memo-input" maxlength="60" placeholder="メモ(銘柄・買った日など)" value="${esc(data.memos[selected] || '')}"><button class="btn" data-act="memo">保存</button></div>
     ${chartSvg(recs, slope)}
-    <div class="tbl-wrap"><table><thead><tr><th>日時</th><th>mΩ</th><th>温度 ℃</th><th>25℃ mΩ</th><th>mAh</th><th>止まり方</th><th></th></tr></thead><tbody>`;
+    ${curveOpen && recs.some((r) => keyOf(r) === curveOpen.key) ? `<h2 style="margin-top:14px;">充電の形 ${esc(shortDt(recs.find((r) => keyOf(r) === curveOpen.key).dt))}</h2>${featList(feat.items[curveOpen.key])}${curveSvg(curveOpen.curve, feat.items[curveOpen.key])}` : ''}
+    <div class="tbl-wrap"><table><thead><tr><th>日時</th><th>mΩ</th><th>温度 ℃</th><th>25℃ mΩ</th><th>mAh</th><th>止まり方</th><th>入りきり</th><th></th></tr></thead><tbody>`;
   for (const r of [...recs].reverse()) {
     const v = BL.irAt25(r, slope);
     const v25 = v === null ? (typeof r.ir === 'number' ? '<span class="note">25±10℃の外</span>' : '—')
@@ -214,6 +489,7 @@ function renderDetail(slope) {
     const sus = r.sus ? `<br><span class="note up">接触の疑い: ${esc(susText(r.sus))}</span>` : '';
     h += `<tr><td class="num">${shortDt(r.dt)}</td><td class="num">${fmt(r.ir)}</td><td class="num">${fmt(r.tc)}</td><td class="num">${v25}</td>
       <td class="num">${r.mah}</td><td>${esc(REASON[r.why] || r.why || '')}${sus}</td>
+      <td>${feat.items[keyOf(r)] ? `<span class="tag ${feat.items[keyOf(r)].full || ''}">${esc(FT.FULL_TEXT[feat.items[keyOf(r)].full] || '—')}</span> <button class="btn del" style="color:var(--blue)" data-act="curve" data-key="${keyOf(r)}">形</button>` : '<span class="note">形なし</span>'}</td>
       <td><button class="btn del" data-act="del" data-sig="${esc(BL.recordSig(r))}">消す</button></td></tr>`;
   }
   panel.innerHTML = h + '</tbody></table></div><p class="note">消した記録はバッテリーラボに二度と登録されません(本体の記録はそのまま)。</p>';
@@ -237,13 +513,29 @@ async function update(fn, okText) {
   }
 }
 
+document.addEventListener('change', (e) => {
+  if (e.target.id === 'ax-x') { axX = e.target.value; render(); }
+  if (e.target.id === 'ax-y') { axY = e.target.value; render(); }
+  if (e.target.id === 'sd-dir' || e.target.id === 'sd-files') { readSdFiles(e.target.files); e.target.value = ''; }
+  if (e.target.dataset.sdpick !== undefined) {
+    const x = sdRows[+e.target.dataset.sdpick];
+    if (x && e.target.value !== '') { x.pick = x.m.cands[+e.target.value]; renderSd(); }
+  }
+});
+
 document.addEventListener('click', (e) => {
+  const dot = e.target.closest('circle[data-no]');
+  if (dot) { selected = +dot.dataset.no; curveOpen = null; render(); $('detail-panel').scrollIntoView({ behavior: 'smooth' }); return; }
+  const pre = e.target.closest('[data-preset]');
+  if (pre) { [axX, axY] = pre.dataset.preset.split(','); render(); return; }
+  if (e.target.id === 'sd-save') { saveSd(); return; }
+  if (e.target.id === 'feat-redo') { redoFeat(); return; }
   const row = e.target.closest('tr.cell-row');
-  if (row) { selected = +row.dataset.no; render(); $('detail-panel').scrollIntoView({ behavior: 'smooth' }); return; }
+  if (row) { selected = +row.dataset.no; curveOpen = null; render(); $('detail-panel').scrollIntoView({ behavior: 'smooth' }); return; }
   const btn = e.target.closest('[data-act]');
   if (!btn) return;
   const act = btn.dataset.act;
-  if (act === 'close') { selected = null; render(); }
+  if (act === 'close') { selected = null; curveOpen = null; render(); }
   if (act === 'clearAll') {
     // 記録をすべて消して始め直す(メモ・生産年は残す)。本体の記録は本体で消す(消した記録の印は付けないので、同じ記録がまた届けば入る)
     if (!confirm(`バッテリーラボの記録 ${data.recs.length} 件を全部消しますか？元に戻せません(メモ・生産年は残します)。`)) return;
@@ -257,17 +549,36 @@ document.addEventListener('click', (e) => {
   if (act === 'del') {
     const sig = btn.dataset.sig;
     if (!confirm('この記録を消しますか？元に戻せません(バッテリーラボに二度と登録されません)。')) return;
+    const r = data.recs.find((x) => BL.recordSig(x) === sig);
     update((p) => {
-      p.recs = p.recs.filter((r) => BL.recordSig(r) !== sig);
+      p.recs = p.recs.filter((x) => BL.recordSig(x) !== sig);
       if (!p.deleted.includes(sig)) p.deleted.push(sig);
     }, '記録を消しました');
+    const key = r ? keyOf(r) : '';
+    if (key && feat.items[key]) {
+      // 同じ日時のほかの記録がなければ、その形と指標も消す
+      if (!data.recs.some((x) => x !== r && keyOf(x) === key)) {
+        delCurve(key).catch((e) => console.warn(e));
+        updateFeat((p) => { delete p.items[key]; });
+        if (curveOpen && curveOpen.key === key) curveOpen = null;
+      }
+    }
+  }
+  if (act === 'curve') {
+    const key = btn.dataset.key;
+    if (curveOpen && curveOpen.key === key) { curveOpen = null; render(); return; }
+    setStatus('充電の形を読んでいます');
+    getCurve(key).then((c) => {
+      if (!c) { setStatus('充電の形が見つかりません', 'error'); return; }
+      curveOpen = { key, curve: c }; render(); setStatus('充電の形を開きました', 'ok');
+    }).catch((e) => { console.warn(e); setStatus('充電の形を読めませんでした', 'error'); });
   }
 });
 
 /* ---------- 見本 ---------- */
 function demoData() {
   const recs = [];
-  const add = (no, day, ir, tc, mah, why = 'PEAK') => recs.push({ no, dt: `2026-${day} 20:00:00`, mah, ir, tc, why });
+  const add = (no, day, ir, tc, mah, why = 'PEAK') => recs.push({ no, dt: `2026-${day} 20:${String(no * 5 + recs.length % 5).padStart(2, '0')}:00`, mah, ir, tc, why });
   const days = ['10-02', '10-09', '10-16', '10-23', '10-30', '11-06', '11-13', '11-20', '11-27'];
   days.forEach((d, i) => add(1, d, 40 + i * 0.4 - (i % 3) * 0.5, 22 + (i % 4) * 3, 310 - i * 2));
   days.slice(0, 6).forEach((d, i) => add(2, d, 55 + i * 0.2, 24 + (i % 3) * 4, 290 - i, i === 3 ? 'FLAT' : 'PEAK'));
@@ -282,12 +593,36 @@ function demoData() {
 function unlock() { $('auth-overlay').style.display = 'none'; document.body.classList.remove('app-hidden'); }
 function showAuthError(t) { const el = $('auth-error'); el.textContent = t; el.style.display = 'block'; }
 
+// 見本の充電の形: 2A で量のぶん。ピークの回は最後に下がって温度が上がる。電圧上限の回は下がらず温度もほとんど上がらない
+function demoCurve(r) {
+  const n = Math.max(120, Math.round((r.mah || 100) / (2000 / 3600)));
+  const ir = typeof r.ir === 'number' ? r.ir : 60;
+  const rows = [];
+  for (let s = 0; s < n; s++) {
+    const q = s / n;
+    let mv = 1380 + ir * 0.9 + 60 * q + 40 * Math.min(1, Math.max(0, q - 0.8) / 0.12);
+    if (r.why === 'PEAK' && s > n - 40) mv -= (s - (n - 40)) * 0.3;
+    const warm = r.why === 'PEAK' ? 3.5 : 0.4;
+    const t = 24 + 2 * q + warm * Math.max(0, (s - (n - 200)) / 200);
+    rows.push([s, Math.round(mv), 2000, Math.round((2000 * s) / 360), Math.round(t * 10)]);
+  }
+  return { schema: 1, dt: r.dt, src: 'sd', cv: 0, file: 'demo', irFrom: rows.length, rows };
+}
+
 if (DEMO) {
-  data = demoData(); unlock(); render(); setStatus('見本の記録(このパソコンだけ)', 'ok');
+  data = demoData();
+  for (const r of data.recs) {
+    if (r.why === 'RE' || !r.mah) continue;
+    const c = demoCurve(r), key = keyOf(r);
+    demoCurves.set(key, c);
+    feat.items[key] = { ...FT.features(c, r.why), src: 'sd', cv: 0 };
+  }
+  unlock(); render(); setStatus('見本の記録(このパソコンだけ)', 'ok');
 } else {
   firebase.initializeApp(firebaseConfig);
   const auth = firebase.auth();
   docRef = firebase.firestore().collection('kaedeBatteryLab').doc('main');
+  featRef = firebase.firestore().collection('kaedeBatteryLab').doc('feat');
   $('auth-signin-btn').addEventListener('click', () => {
     $('auth-signin-btn').disabled = true;
     auth.signInWithPopup(new firebase.auth.GoogleAuthProvider()).catch((e) => {
@@ -296,9 +631,10 @@ if (DEMO) {
       showAuthError('ログインに失敗しました: ' + (e && e.message ? e.message : e));
     });
   });
-  let unsub = null;
+  let unsub = null, unsubFeat = null;
   auth.onAuthStateChanged(async (user) => {
     if (unsub) { unsub(); unsub = null; }
+    if (unsubFeat) { unsubFeat(); unsubFeat = null; }
     if (!user) { $('auth-signin-btn').disabled = false; $('auth-overlay').style.display = 'flex'; document.body.classList.add('app-hidden'); return; }
     try {
       const snap = await firebase.firestore().collection('allowed_users').doc(user.email || '-').get();
@@ -319,6 +655,11 @@ if (DEMO) {
       render();
       setStatus(`同期済み(記録 ${data.recs.length} 件)`, 'ok');
     }, (e) => { console.warn(e); setStatus('読み込めませんでした', 'error'); });
+    unsubFeat = featRef.onSnapshot((snap) => {
+      try { feat = normalizeFeat(snap.exists ? JSON.parse(snap.get('payload') || '{}') : {}); }
+      catch { feat = normalizeFeat({}); }
+      render();
+    }, (e) => console.warn('指標を読み込めませんでした', e));
   });
 }
 </script>
