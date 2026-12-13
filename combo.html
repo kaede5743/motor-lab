@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>組み合わせラボ | モーター × 電池ペア</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@500;600;700&family=Noto+Sans+JP:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --bg:#14161a; --panel:#1c1f24; --panel-2:#20242a; --border:#2c3138;
+    --text:#e9e7e1; --muted:#8b909a; --yellow:#ffcc33; --blue:#4fc3f7; --orange:#ff9248; --danger:#ff5c5c;
+    --good:#7bd88f; --radius:10px;
+  }
+  *{box-sizing:border-box;}
+  html,body{margin:0;padding:0;}
+  body{background:radial-gradient(circle at 15% 0%, #1e2229 0%, var(--bg) 45%), var(--bg);color:var(--text);
+    font-family:'Noto Sans JP',sans-serif;min-height:100vh;padding-bottom:60px;}
+  body.app-hidden main, body.app-hidden header{display:none;}
+  .num{font-family:'Rajdhani',sans-serif;font-variant-numeric:tabular-nums;}
+  header{padding:28px 16px 18px;border-bottom:1px solid var(--border);background:linear-gradient(180deg,#191c21 0%, transparent 100%);}
+  .eyebrow{font-family:'Rajdhani',sans-serif;letter-spacing:.35em;font-size:11px;color:var(--yellow);font-weight:600;margin-bottom:6px;}
+  h1{margin:0;font-family:'Rajdhani',sans-serif;font-weight:700;font-size:30px;}
+  h1 span{color:var(--muted);font-weight:500;font-size:16px;margin-left:10px;}
+  .head-row{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;}
+  .links a{color:var(--blue);font-size:13px;text-decoration:none;margin-left:12px;}
+  .sync-status{font-size:12px;color:var(--muted);margin-top:8px;}
+  .sync-status.ok{color:var(--good);} .sync-status.error{color:var(--danger);}
+  main{max-width:960px;margin:0 auto;padding:16px;}
+  .panel{background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);padding:16px;margin-bottom:16px;}
+  .panel h2{font-size:15px;margin:0 0 10px;color:var(--yellow);font-weight:700;}
+  .note{color:var(--muted);font-size:12px;margin:6px 0 0;line-height:1.6;}
+  .tbl-wrap{overflow-x:auto;}
+  table{width:100%;border-collapse:collapse;font-size:13px;}
+  th,td{padding:8px 6px;border-bottom:1px solid var(--border);text-align:right;white-space:nowrap;}
+  th{color:var(--muted);font-weight:500;font-size:12px;}
+  th:first-child,td:first-child{text-align:left;}
+  td.memo,th.memo{text-align:left;white-space:normal;min-width:120px;color:var(--muted);}
+  .pairs{display:flex;flex-wrap:wrap;gap:8px;}
+  .pair{background:var(--panel-2);border:1px solid var(--border);border-radius:8px;padding:8px 12px;font-size:13px;}
+  .pair b{color:var(--yellow);}
+  .btn{background:var(--panel-2);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:8px 14px;font-size:13px;cursor:pointer;font-family:inherit;}
+  .btn:hover{border-color:var(--blue);}
+  .btn.del{color:var(--danger);padding:4px 10px;font-size:12px;}
+  .detail-head{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;}
+  .detail-head h2{margin:0;}
+  .stats{display:flex;flex-wrap:wrap;gap:16px;margin:0 0 12px;}
+  .stat .k{color:var(--muted);font-size:11px;} .stat .v{font-size:22px;font-weight:700;}
+  .empty{color:var(--muted);font-size:14px;padding:12px 0;}
+  .tag{display:inline-block;font-size:11px;padding:1px 6px;border-radius:6px;background:var(--panel-2);border:1px solid var(--border);}
+  .tag.A{color:var(--good);} .tag.B{color:var(--text);} .tag.C{color:var(--danger);} .tag.D{color:var(--orange);}
+  .row-tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:6px 0 10px;}
+  .row-tools select{background:var(--panel-2);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:6px 8px;font-size:13px;font-family:inherit;}
+  .auth-overlay{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:var(--bg);z-index:10;padding:16px;}
+  .auth-box{max-width:420px;width:100%;text-align:center;}
+  .auth-title{font-size:22px;font-weight:900;margin:0 0 8px;}
+  .auth-sub{color:var(--muted);font-size:13px;margin:0 0 28px;}
+  .auth-btn{background:var(--yellow);color:#111;border:none;border-radius:999px;padding:12px 28px;font-size:15px;font-weight:700;cursor:pointer;}
+  .auth-btn:disabled{opacity:.6;cursor:default;}
+  .auth-error{display:none;color:var(--danger);font-size:13px;margin-top:16px;}
+  .pick{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;font-size:13px;}
+  .pick select,.pick input{background:var(--panel-2);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:6px 8px;font-size:13px;font-family:inherit;}
+  .pick input{width:72px;}
+  .seg{display:inline-flex;border:1px solid var(--border);border-radius:8px;overflow:hidden;}
+  .seg button{background:var(--panel-2);color:var(--muted);border:none;padding:6px 12px;font-size:13px;cursor:pointer;font-family:inherit;}
+  .seg button.on{background:var(--yellow);color:#111;font-weight:700;}
+  .rank{color:var(--yellow);font-weight:700;}
+  .tag.punch{color:var(--orange);} .tag.sustain{color:var(--blue);} .tag.balance{color:var(--text);}
+  .tag.warn{color:var(--danger);} .tag.shallow{color:var(--muted);}
+  td.best{color:var(--yellow);font-weight:700;}
+  details summary{cursor:pointer;color:var(--blue);font-size:13px;margin-top:6px;}
+</style>
+</head>
+<body class="app-hidden">
+<div class="auth-overlay" id="auth-overlay">
+  <div class="auth-box">
+    <div class="eyebrow">MINI 4WD &nbsp;/&nbsp; COMBO</div>
+    <h1 class="auth-title">組み合わせラボ</h1>
+    <p class="auth-sub">race_manager のマスターだけが見られます</p>
+    <button type="button" class="auth-btn" id="auth-signin-btn">Googleでログイン</button>
+    <div class="auth-error" id="auth-error"></div>
+  </div>
+</div>
+
+<header>
+  <div class="head-row">
+    <div>
+      <div class="eyebrow">MINI 4WD &nbsp;/&nbsp; COMBO</div>
+      <h1>組み合わせラボ<span>モーターに合う電池ペアと速度</span></h1>
+    </div>
+    <div class="links"><a href="./">モーターラボへ</a><a href="battery.html">バッテリーラボへ</a></div>
+  </div>
+  <div class="sync-status" id="sync-status">● 読み込み中</div>
+</header>
+
+<main>
+  <section class="panel">
+    <h2>モーターを選ぶ</h2>
+    <div class="pick">
+      <span>機種 <select id="p-type"></select></span>
+      <span>番号 <select id="p-no"></select></span>
+      <span>タイヤ径 <input id="p-tire" type="number" step="0.1" min="15" max="40" class="num"> mm</span>
+      <span>電池以外の抵抗 <input id="p-rx" type="number" step="1" min="0" max="200" class="num"> mΩ</span>
+    </div>
+    <div class="pick" style="margin-top:10px;">
+      <span>見方</span>
+      <span class="seg" id="p-mode"><button data-mode="punch">出だし(パンチ)</button><button data-mode="sustain">続けて(伸び)</button><button data-mode="both">両方</button></span>
+    </div>
+    <div id="motor-card" style="margin-top:12px;"></div>
+  </section>
+  <section class="panel">
+    <h2>合う電池ペア 上位 3つ</h2>
+    <div id="top"></div>
+    <p class="note" id="top-note"></p>
+  </section>
+  <section class="panel">
+    <h2>ギヤ比ごとの速度</h2>
+    <div id="gears"></div>
+    <p class="note">上の 3ペアで、セレクターの負荷をかけたときの回転数から出した km/h です(モーターラボの速度計算と同じ式)。実際の走りより低めの目安です。</p>
+  </section>
+  <section class="panel">
+    <h2>全部のペア</h2>
+    <details><summary>開く</summary><div id="all" style="margin-top:10px;"></div></details>
+  </section>
+</main>
+
+<script src="battery.js"></script>
+<script src="combo_math.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.13.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.13.2/firebase-firestore-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.13.2/firebase-auth-compat.js"></script>
+<script>
+/* ---------- 設定(モーターラボと同じ kaede-race-maneger。公開値で秘匿情報ではない) ---------- */
+const firebaseConfig = {
+  apiKey: "AIzaSyC_zPc9W6v-WqkFyRHoiwcM1vbjar5hw0o",
+  authDomain: "kaede-race-maneger.firebaseapp.com",
+  projectId: "kaede-race-maneger",
+  storageBucket: "kaede-race-maneger.firebasestorage.app",
+  messagingSenderId: "195112929188",
+  appId: "1:195112929188:web:2239c9e2b68e902a412331"
+};
+// ?demo=1(このパソコンで開いたときだけ): ログインせず見本のデータで表示する
+const DEMO = new URLSearchParams(location.search).get('demo') === '1' && ['localhost', '127.0.0.1'].includes(location.hostname);
+const BL = window.BatteryLab, CM = window.ComboMath;
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmt = (v, d = 0) => (typeof v === 'number' && Number.isFinite(v) ? v.toFixed(d) : '—');
+function setStatus(text, cls) { const el = $('sync-status'); el.textContent = '● ' + text; el.className = 'sync-status' + (cls ? ' ' + cls : ''); }
+
+// モーターラボと同じ機種・ギヤ比
+const AXIS_LABEL = { single: '片軸', double: '両軸' };
+const GEARS = { single: [3.5, 3.7, 4, 4.2, 5], double: [3.5, 3.7, 4] };
+const MODE_LABEL = { punch: '出だし', sustain: '続けて', both: '両方' };
+const TYPE_TEXT = { punch: 'パンチ型', sustain: '伸び型', balance: 'バランス' };
+
+let motorDb = { entries: {} }, batt = { recs: [], memos: {} }, feat = { items: {} };
+const PREF_KEY = 'kaede_combo_lab_v1';
+let pref = { type: '', no: '', tire: 23.5, rx: 0, mode: 'both' };
+try { pref = { ...pref, ...JSON.parse(localStorage.getItem(PREF_KEY) || '{}') }; } catch { /* 読めなければ初期値 */ }
+const savePref = () => { try { localStorage.setItem(PREF_KEY, JSON.stringify(pref)); } catch { /* 保存できなくても動く */ } };
+
+/* ---------- モーター: 機種ごとに、番号ごとの一番新しい ver 2 の計測 ---------- */
+function motorsOf(key) {
+  const arr = Array.isArray(motorDb.entries[key]) ? motorDb.entries[key] : [];
+  const by = new Map();
+  arr.forEach((e, idx) => {
+    if (!e || !e.no) return;
+    const cur = by.get(e.no);
+    const later = !cur || (e.date || '') > (cur.e.date || '') || ((e.date || '') === (cur.e.date || '') && idx > cur.idx);
+    if (later) by.set(e.no, { e, idx });
+  });
+  return [...by.values()].map(({ e }) => ({ no: e.no, e, fit: CM.motorFit(e) })).sort((a, b) => a.no.localeCompare(b.no));
+}
+const typeLabel = (key) => { const [ax, name] = key.split('__'); return `${name}(${AXIS_LABEL[ax] || ax})`; };
+
+function renderPick() {
+  const keys = Object.keys(motorDb.entries).filter((k) => motorsOf(k).some((m) => m.fit));
+  if (!keys.includes(pref.type)) pref.type = keys[0] || '';
+  $('p-type').innerHTML = keys.length ? keys.map((k) => `<option value="${esc(k)}"${k === pref.type ? ' selected' : ''}>${esc(typeLabel(k))}</option>`).join('') : '<option>詳しい計測のあるモーターなし</option>';
+  const ms = pref.type ? motorsOf(pref.type) : [];
+  if (!ms.some((m) => m.fit && m.no === pref.no)) pref.no = (ms.find((m) => m.fit) || {}).no || '';
+  $('p-no').innerHTML = ms.map((m) => `<option value="${esc(m.no)}"${m.no === pref.no ? ' selected' : ''}${m.fit ? '' : ' disabled'}>${esc(m.no)}${m.fit ? '' : '(詳しい計測なし)'}</option>`).join('');
+  $('p-tire').value = pref.tire;
+  $('p-rx').value = pref.rx;
+  document.querySelectorAll('#p-mode button').forEach((b) => b.classList.toggle('on', b.dataset.mode === pref.mode));
+}
+
+/* ---------- 表示 ---------- */
+function cellsNow() {
+  const { slope } = BL.tempSlope(batt.recs);
+  const sums = BL.summarize(batt.recs, slope);
+  const years = {};
+  for (const [no, memo] of Object.entries(batt.memos || {})) { const y = BL.yearOfMemo(memo); if (y !== null) years[no] = y; }
+  return CM.cellFacts(sums, batt.recs, feat.items || {}, years, Date.now());
+}
+const pairName = (p) => `No.${p.a} + No.${p.b}`;
+function marks(p) {
+  const t = [];
+  if (p.type) t.push(`<span class="tag ${p.type}">${TYPE_TEXT[p.type]}</span>`);
+  if (!p.deep) t.push('<span class="tag shallow" title="本体の深い記録(休ませた電圧・内部抵抗のすぐの分/遅れの分)がまだ無い電池が入っています。抵抗だけで予想しています">抵抗だけ</span>');
+  if (!p.full) t.push('<span class="tag warn" title="最新の満充電がピークで止まっていない電池が入っています">入りきり?</span>');
+  if (p.bigDiff) t.push(`<span class="tag warn" title="2本の 25℃の値の差が ${CM.DIFF_BIG}mΩ 以上">差が大きい</span>`);
+  if (p.odd) t.push('<span class="tag warn" title="予想が計測の負荷時回転数から 30% 以上ずれています(式の外)">?</span>');
+  return t.join(' ');
+}
+function pairRows(list, mode) {
+  return list.map((p, i) => `<tr><td><span class="rank">${i + 1}</span> <b>${pairName(p)}</b></td>
+    <td class="num${mode === 'punch' ? ' best' : ''}">${fmt(p.punch)}</td><td class="num${mode === 'sustain' ? ' best' : ''}">${fmt(p.sustain)}</td>
+    <td class="num">${fmt(p.irDiff, 1)}</td><td class="num">${p.mahDiff === null ? '—' : fmt(p.mahDiff)}</td><td class="num">${p.days === null ? '—' : p.days + '日'}</td><td style="text-align:left;">${marks(p)}</td></tr>`).join('');
+}
+const PAIR_HEAD = '<thead><tr><th>ペア</th><th>出だし rpm</th><th>続けて rpm</th><th>25℃の差 mΩ</th><th>量の差 mAh</th><th>満充電から</th><th style="text-align:left;">印</th></tr></thead>';
+
+function render() {
+  renderPick();
+  const m = pref.type ? motorsOf(pref.type).find((x) => x.no === pref.no) : null;
+  if (!m || !m.fit) {
+    $('motor-card').innerHTML = '<div class="empty">負荷L 2.3V・負荷L・負荷H・無負荷 の 4点を測ったモーター(本体の計測 ver 2)があると選べます。</div>';
+    $('top').innerHTML = $('gears').innerHTML = $('all').innerHTML = ''; $('top-note').textContent = '';
+    return;
+  }
+  const f = m.fit, mode = pref.mode;
+  const cells = cellsNow();
+  const pairs = CM.rankPairs(f, cells, Number(pref.rx) || 0);
+  const top = CM.topDisjoint(pairs, mode, 3);
+  const pk = CM.pickiness(pairs, mode);
+  $('motor-card').innerHTML = `<div class="stats">
+    <div class="stat"><div class="k">計測の負荷時回転数</div><div class="v num">${fmt(f.rpm)}</div></div>
+    <div class="stat"><div class="k">モーターの抵抗 Rm</div><div class="v num">${fmt(f.rm * 1000)}<small> mΩ</small></div></div>
+    <div class="stat"><div class="k">回転の定数 Ke</div><div class="v num">${fmt(f.ke * 1e6, 1)}<small> µV/rpm</small></div></div>
+    <div class="stat"><div class="k">計測日</div><div class="v num" style="font-size:16px;">${esc(f.date || '—')}</div></div>
+    </div>${pk ? `<div class="note">${MODE_LABEL[mode]}で 1位と真ん中のペアの差 <b class="num">${fmt(pk.gap)} rpm</b> → ${pk.picky ? '<b style="color:var(--yellow)">電池を選ぶモーター</b>(いいペアを回す価値あり)' : '<b>電池を選ばないモーター</b>(いいペアはほかのモーターに回せます)'}</div>` : ''}`;
+  if (!top.length) {
+    $('top').innerHTML = '<div class="empty">ペアにできる電池がありません。バッテリーラボで 25℃の値のある電池が、同じ生産年(メモの先頭「26-」)で 2本以上そろうと出ます。</div>';
+    $('gears').innerHTML = $('all').innerHTML = ''; $('top-note').textContent = '';
+    return;
+  }
+  $('top').innerHTML = `<div class="tbl-wrap"><table>${PAIR_HEAD}<tbody>${pairRows(top, mode)}</tbody></table></div>`;
+  const nDeep = cells.filter((c) => c.deep).length;
+  $('top-note').textContent = `${MODE_LABEL[mode]}の回転数が高い順に、電池がかぶらないように 3組取りました(候補 ${pairs.length} 組)。` +
+    '出だし = 休ませてすぐの電圧と内部抵抗のすぐの分、続けて = 休ませて 2分の電圧と内部抵抗の全部(すぐ + 遅れ)で予想した負荷時回転数です。' +
+    `本体の深い記録のある電池は ${cells.length} 本中 ${nDeep} 本。深い記録のない電池は 1本 ${CM.V_CELL_DEF}mV・25℃の値で予想するので、出だし = 続けてになり「抵抗だけ」の印が付きます。` +
+    `型は深い記録のあるペアが 3組以上のとき、出だしと続けての順位の差(${CM.TYPE_GAP} 以上)で出します(仮の決め方)。`;
+  const gears = GEARS[pref.type.split('__')[0]] || GEARS.single;
+  const tire = Number(pref.tire) || 23.5;
+  let g = `<div class="tbl-wrap"><table><thead><tr><th>ギヤ比</th>${top.map((p, i) => `<th>${i + 1}. ${pairName(p)}</th>`).join('')}</tr></thead><tbody>`;
+  for (const r of gears) g += `<tr><td class="num">${r}:1</td>${top.map((p) => `<td class="num">${fmt(CM.kmh(p[mode], r, tire), 1)} km/h</td>`).join('')}</tr>`;
+  $('gears').innerHTML = g + '</tbody></table></div>';
+  const sorted = [...pairs].sort((a, b) => b[mode] - a[mode]);
+  $('all').innerHTML = `<div class="tbl-wrap"><table>${PAIR_HEAD}<tbody>${pairRows(sorted, mode)}</tbody></table></div>`;
+}
+
+$('p-type').addEventListener('change', (e) => { pref.type = e.target.value; pref.no = ''; savePref(); render(); });
+$('p-no').addEventListener('change', (e) => { pref.no = e.target.value; savePref(); render(); });
+$('p-tire').addEventListener('change', (e) => { const v = Number(e.target.value); if (v >= 15 && v <= 40) pref.tire = v; savePref(); render(); });
+$('p-rx').addEventListener('change', (e) => { const v = Number(e.target.value); if (v >= 0 && v <= 200) pref.rx = v; savePref(); render(); });
+$('p-mode').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; pref.mode = b.dataset.mode; savePref(); render(); });
+
+/* ---------- 見本 ---------- */
+function demoData() {
+  const at = (rm, ke, i, rpm) => ({ v: (rm * i + ke * rpm).toFixed(2), i: i.toFixed(2), rpm: String(rpm) });
+  const mk = (no, rm, ke, lo) => {
+    const e = { ver: 2, no, date: '2026-12-0' + no.slice(-1), owner: '' };
+    const pts = { L23: at(rm, ke, lo, Math.round((2.3 - rm * lo) / ke)), L: at(rm, ke, lo + 0.3, Math.round((2.8 - rm * (lo + 0.3)) / ke)),
+      H: at(rm, ke, lo + 0.9, Math.round((2.8 - rm * (lo + 0.9)) / ke)), Nl: at(rm, ke, 0.5, Math.round((3.0 - rm * 0.5) / ke)) };
+    for (const [k, p] of Object.entries(pts)) { e['v' + k] = p.v; e['i' + k] = p.i; e['rpm' + k] = p.rpm; }
+    e.rpm = String(Math.round((Number(pts.L.rpm) + Number(pts.H.rpm)) / 2));
+    return e;
+  };
+  motorDb = { entries: {
+    'single__ハイパーダッシュ': [mk('001', 0.55, 0.000105, 1.6), mk('002', 0.7, 0.000110, 1.4), { no: '003', rpm: '15000', date: '2026-10-01' }],
+    'single__ライトダッシュ': [mk('001', 0.9, 0.000125, 1.0)],
+  } };
+  const recs = [];
+  const cells = [[1, 38, '26-050C'], [2, 40, '26-050C'], [3, 47, '26-051A'], [4, 49, '26-051A'], [5, 44, '26-052A'], [6, 42, '26-052A'], [7, 55, '25-040B']];
+  const memos = {};
+  for (const [no, ir, memo] of cells) {
+    memos[no] = memo;
+    recs.push({ no, dt: `2026-12-1${no % 3} 20:0${no}:00`, mah: 300 - no, ir, tc: 25, why: 'PEAK' });
+  }
+  recs.push({ no: 6, dt: '2026-12-12 21:00:00', mah: 240, ir: null, tc: 26, why: 'FLAT' });   // 最新はピークで止まらなかった(入りきり?)
+  batt = { recs, memos };
+  // 深い記録: 3・4 は抵抗が高めでも電圧が高い(パンチ)、1・2 は抵抗が低いが遅れの分がある、5・6 は中くらい
+  const dev = { 1: [1425, 12, 26, 14], 2: [1428, 12, 27, 13], 3: [1470, 35, 36, 12], 4: [1468, 34, 37, 13], 5: [1440, 8, 33, 4], 6: [1438, 9, 31, 5] };
+  const items = {};
+  for (const r of recs) if (dev[r.no]) { const [v0, d120, fast, slow] = dev[r.no]; items[CM.dtKey(r.dt)] = { src: 'dev', cv: 1, rest0Mv: v0, restDrop120Mv: d120, irFastMohm: fast, irSlowMohm: slow }; }
+  feat = { items };
+}
+
+/* ---------- ログイン(マスターだけ) ---------- */
+function unlock() { $('auth-overlay').style.display = 'none'; document.body.classList.remove('app-hidden'); }
+function showAuthError(t) { const el = $('auth-error'); el.textContent = t; el.style.display = 'block'; }
+const parsePayload = (snap) => { try { return snap.exists ? JSON.parse(snap.get('payload') || '{}') : {}; } catch { return {}; } };
+
+if (DEMO) {
+  demoData(); unlock(); render(); setStatus('見本のデータ(このパソコンだけ)', 'ok');
+} else {
+  firebase.initializeApp(firebaseConfig);
+  const auth = firebase.auth(), fs = firebase.firestore();
+  $('auth-signin-btn').addEventListener('click', () => {
+    $('auth-signin-btn').disabled = true;
+    auth.signInWithPopup(new firebase.auth.GoogleAuthProvider()).catch((e) => {
+      $('auth-signin-btn').disabled = false;
+      if (e && (e.code === 'auth/popup-closed-by-user' || e.code === 'auth/cancelled-popup-request')) return;
+      showAuthError('ログインに失敗しました: ' + (e && e.message ? e.message : e));
+    });
+  });
+  let unsubs = [];
+  auth.onAuthStateChanged(async (user) => {
+    unsubs.forEach((u) => u()); unsubs = [];
+    if (!user) { $('auth-signin-btn').disabled = false; $('auth-overlay').style.display = 'flex'; document.body.classList.add('app-hidden'); return; }
+    try {
+      const snap = await fs.collection('allowed_users').doc(user.email || '-').get();
+      if (!snap.exists || snap.data().isMaster !== true) {
+        showAuthError(`${user.email} では見られません(マスターだけ)`);
+        await auth.signOut();
+        return;
+      }
+    } catch (e) {
+      showAuthError('確認に失敗しました。時間をおいてもう一度試してください。');
+      $('auth-signin-btn').disabled = false;
+      return;
+    }
+    unlock();
+    const loaded = new Set();
+    const done = (k) => { loaded.add(k); render(); if (loaded.size === 3) setStatus(`同期済み(電池の記録 ${batt.recs.length} 件)`, 'ok'); };
+    const fail = (e) => { console.warn(e); setStatus('読み込めませんでした', 'error'); };
+    unsubs.push(fs.collection('kaedeMotorLab').doc('main').onSnapshot((s) => {
+      const p = parsePayload(s); motorDb = { entries: p.entries && typeof p.entries === 'object' ? p.entries : {} }; done('m');
+    }, fail));
+    unsubs.push(fs.collection('kaedeBatteryLab').doc('main').onSnapshot((s) => {
+      const p = parsePayload(s);
+      batt = { recs: Array.isArray(p.recs) ? p.recs.filter((r) => r && Number.isInteger(r.no) && typeof r.dt === 'string') : [], memos: p.memos && typeof p.memos === 'object' ? p.memos : {} };
+      done('b');
+    }, fail));
+    unsubs.push(fs.collection('kaedeBatteryLab').doc('feat').onSnapshot((s) => {
+      const p = parsePayload(s); feat = { items: p.items && typeof p.items === 'object' ? p.items : {} }; done('f');
+    }, (e) => { console.warn('指標を読み込めませんでした', e); done('f'); }));
+  });
+}
+</script>
+</body>
+</html>
