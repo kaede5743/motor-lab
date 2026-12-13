@@ -188,6 +188,10 @@ const AXES = [
 const WHY_COLOR = { PEAK: 'var(--good)', VMAX: 'var(--danger)', FLAT: 'var(--orange)', RE: 'var(--muted)' };
 const keyOf = (r) => SD.dtKey(r.dt);
 const normalizeFeat = (p) => ({ items: p && p.items && typeof p.items === 'object' ? p.items : {} });
+// 指標の中身: スマホが本体の SD から送った形は、まず {pending:true}(このページが計算する)。ログが無かった記録は {none:'nolog'|'mah'|'norec'}
+const featReady = (f) => !!f && !f.pending && !f.none;
+const featOf = (key) => (featReady(feat.items[key]) ? feat.items[key] : null);
+const NONE_TEXT = { nolog: 'SD にログなし', mah: 'ログと量が合わない', norec: '本体に記録なし', sd: 'SD が読めない' };
 
 async function putCurve(key, curve) {
   if (DEMO) { demoCurves.set(key, curve); return; }
@@ -278,7 +282,7 @@ function scatterPoints(slope) {
   const val = (r, k) => {
     if (k === 'ir') return r.sus ? null : BL.irAt25(r, slope);
     if (k === 'mah') return typeof r.mah === 'number' && r.mah > 0 ? r.mah : null;
-    const f = feat.items[keyOf(r)];
+    const f = featOf(keyOf(r));
     return f && typeof f[k] === 'number' ? f[k] : null;
   };
   return data.recs.map((r) => ({ r, x: val(r, axX), y: val(r, axY) })).filter((p) => p.x !== null && p.y !== null);
@@ -291,7 +295,7 @@ function renderScatter(slope) {
     el.value = cur;
   }
   const pts = scatterPoints(slope);
-  const nCurve = Object.keys(feat.items).length;
+  const nCurve = Object.values(feat.items).filter(featReady).length;
   $('scatter-note').textContent = `点は 1回の満充電(色 = 止めた理由)。内部抵抗と量のほかは充電の形から出す値なので、形のある記録(${nCurve} 件)だけ出ます。点を押すとその電池を開きます。`;
   const el = $('scatter');
   if (pts.length < 2) { el.innerHTML = '<div class="empty">この組み合わせで出せる記録が 2つ以上になると出ます。充電の形の値は、下の「充電の形を読み込む」で SD のログを読むと出ます。</div>'; return; }
@@ -335,11 +339,12 @@ async function readSdFiles(list) {
   setStatus(`ログを ${files.length} 件読みました`, 'ok');
   renderSd();
 }
-const sdTodo = () => sdRows.filter((x) => x.pick && !feat.items[keyOf(x.pick)]);
+// 登録するもの: 形がまだ無い記録(ログが無いと本体が言った記録も、パソコンで読んだログがあれば登録する)
+const sdTodo = () => sdRows.filter((x) => x.pick && (!feat.items[keyOf(x.pick)] || feat.items[keyOf(x.pick)].none));
 
 function renderSd() {
   const el = $('sd-result');
-  const stale = Object.values(feat.items).some((f) => f.ver !== FT.FEAT_VER);
+  const stale = Object.values(feat.items).some((f) => featReady(f) && f.ver !== FT.FEAT_VER);
   $('feat-redo').style.display = stale ? '' : 'none';
   if (!sdRows.length) { el.innerHTML = ''; $('sd-save').style.display = 'none'; return; }
   const cnt = {};
@@ -353,7 +358,7 @@ function renderSd() {
       rec = `<select data-sdpick="${i}"><option value="">選ぶ</option>${x.m.cands.map((r, j) => `<option value="${j}">No.${r.no} ${esc(shortDt(r.dt))} ${r.mah}mAh</option>`).join('')}</select>`;
     } else {
       const f = feat.items[keyOf(x.pick)];
-      st = f ? (f.src === 'dev' ? '本体の形あり' : '登録済み') : '結びつけた';
+      st = f && !f.none ? (f.src === 'dev' ? '本体の形あり' : '登録済み') : '結びつけた';
       rec = `No.${x.pick.no} ${esc(shortDt(x.pick.dt))} ${x.pick.mah}mAh ${esc(REASON[x.pick.why] || x.pick.why || '')}`;
     }
     cnt[st] = (cnt[st] || 0) + 1;
@@ -393,7 +398,7 @@ async function saveSd() {
 
 // 式(FEAT_VER)を変えたあと: 全部の形を読み直して計算し直す
 async function redoFeat() {
-  const keys = Object.keys(feat.items);
+  const keys = Object.keys(feat.items).filter((k) => !feat.items[k].none);
   const byKey = new Map(data.recs.map((r) => [keyOf(r), r]));
   const out = {};
   let done = 0;
@@ -404,6 +409,43 @@ async function redoFeat() {
     setStatus(`指標を計算し直しています ${++done}/${keys.length}`);
   }
   await updateFeat((p) => { for (const [k, v] of Object.entries(out)) p.items[k] = v; }, `指標を ${Object.keys(out).length} 件計算し直しました`);
+}
+
+// 詳細の表の「入りきり」の欄
+function fullCell(key) {
+  const f = feat.items[key];
+  if (!f) return '<span class="note">形なし</span>';
+  if (f.none) return `<span class="note">形なし(${esc(NONE_TEXT[f.none] || f.none)})</span>`;
+  if (f.pending) return '<span class="note">計算中</span>';
+  return `<span class="tag ${f.full || ''}">${esc(FT.FULL_TEXT[f.full] || '—')}</span> <button class="btn del" style="color:var(--blue)" data-act="curve" data-key="${key}">形</button>`;
+}
+
+// スマホが本体の SD から送った形(pending)の指標を計算して置く。1つずつ、重ならないように
+let pendingBusy = false;
+async function computePending() {
+  if (pendingBusy) return;
+  const keys = Object.keys(feat.items).filter((k) => feat.items[k].pending);
+  if (!keys.length) return;
+  pendingBusy = true;
+  try {
+    const byKey = new Map(data.recs.map((r) => [keyOf(r), r]));
+    const out = {};
+    for (const k of keys) {
+      const r = byKey.get(k);
+      if (!r) continue;   // 記録がまだ読めていない(読めたらもう一度呼ばれる)
+      const curve = await getCurve(k);
+      if (!curve) continue;
+      out[k] = { ...FT.features(curve, r.why), src: curve.src || 'sd', cv: Number.isInteger(curve.cv) ? curve.cv : 0 };
+    }
+    if (Object.keys(out).length) {
+      await updateFeat((p) => { for (const [k, v] of Object.entries(out)) if (p.items[k] && p.items[k].pending) p.items[k] = v; },
+        `本体から届いた充電の形 ${Object.keys(out).length} 件の指標を計算しました`);
+    }
+  } catch (e) {
+    console.warn('届いた充電の形の指標を計算できませんでした', e);
+  } finally {
+    pendingBusy = false;
+  }
 }
 
 /* ---------- 充電の形のグラフ(横 = 入った量、縦 = 電圧と温度) ---------- */
@@ -480,7 +522,7 @@ function renderDetail(slope) {
     </div>
     <div class="memo-row"><input id="memo-input" maxlength="60" placeholder="メモ(銘柄・買った日など)" value="${esc(data.memos[selected] || '')}"><button class="btn" data-act="memo">保存</button></div>
     ${chartSvg(recs, slope)}
-    ${curveOpen && recs.some((r) => keyOf(r) === curveOpen.key) ? `<h2 style="margin-top:14px;">充電の形 ${esc(shortDt(recs.find((r) => keyOf(r) === curveOpen.key).dt))}</h2>${featList(feat.items[curveOpen.key])}${curveSvg(curveOpen.curve, feat.items[curveOpen.key])}` : ''}
+    ${curveOpen && recs.some((r) => keyOf(r) === curveOpen.key) ? `<h2 style="margin-top:14px;">充電の形 ${esc(shortDt(recs.find((r) => keyOf(r) === curveOpen.key).dt))}</h2>${featList(featOf(curveOpen.key))}${curveSvg(curveOpen.curve, featOf(curveOpen.key))}` : ''}
     <div class="tbl-wrap"><table><thead><tr><th>日時</th><th>mΩ</th><th>温度 ℃</th><th>25℃ mΩ</th><th>mAh</th><th>止まり方</th><th>入りきり</th><th></th></tr></thead><tbody>`;
   for (const r of [...recs].reverse()) {
     const v = BL.irAt25(r, slope);
@@ -489,7 +531,7 @@ function renderDetail(slope) {
     const sus = r.sus ? `<br><span class="note up">接触の疑い: ${esc(susText(r.sus))}</span>` : '';
     h += `<tr><td class="num">${shortDt(r.dt)}</td><td class="num">${fmt(r.ir)}</td><td class="num">${fmt(r.tc)}</td><td class="num">${v25}</td>
       <td class="num">${r.mah}</td><td>${esc(REASON[r.why] || r.why || '')}${sus}</td>
-      <td>${feat.items[keyOf(r)] ? `<span class="tag ${feat.items[keyOf(r)].full || ''}">${esc(FT.FULL_TEXT[feat.items[keyOf(r)].full] || '—')}</span> <button class="btn del" style="color:var(--blue)" data-act="curve" data-key="${keyOf(r)}">形</button>` : '<span class="note">形なし</span>'}</td>
+      <td>${fullCell(keyOf(r))}</td>
       <td><button class="btn del" data-act="del" data-sig="${esc(BL.recordSig(r))}">消す</button></td></tr>`;
   }
   panel.innerHTML = h + '</tbody></table></div><p class="note">消した記録はバッテリーラボに二度と登録されません(本体の記録はそのまま)。</p>';
@@ -617,7 +659,16 @@ if (DEMO) {
     demoCurves.set(key, c);
     feat.items[key] = { ...FT.features(c, r.why), src: 'sd', cv: 0 };
   }
+  // スマホから届いた形(計算前)と、ログが無かった記録の見本
+  const shown = data.recs.filter((r) => r.why !== 'RE' && r.mah);
+  if (shown.length > 2) {
+    feat.items[keyOf(shown[shown.length - 1])] = { pending: true, src: 'sd', cv: 0 };
+    const k2 = keyOf(shown[shown.length - 2]);
+    demoCurves.delete(k2);
+    feat.items[k2] = { none: 'nolog' };
+  }
   unlock(); render(); setStatus('見本の記録(このパソコンだけ)', 'ok');
+  computePending();
 } else {
   firebase.initializeApp(firebaseConfig);
   const auth = firebase.auth();
@@ -654,11 +705,13 @@ if (DEMO) {
       catch { data = normalize({}); }
       render();
       setStatus(`同期済み(記録 ${data.recs.length} 件)`, 'ok');
+      computePending();
     }, (e) => { console.warn(e); setStatus('読み込めませんでした', 'error'); });
     unsubFeat = featRef.onSnapshot((snap) => {
       try { feat = normalizeFeat(snap.exists ? JSON.parse(snap.get('payload') || '{}') : {}); }
       catch { feat = normalizeFeat({}); }
       render();
+      computePending();
     }, (e) => console.warn('指標を読み込めませんでした', e));
   });
 }
