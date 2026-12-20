@@ -1790,23 +1790,23 @@ function escapeHtml(str){
 // スマホのカードで数値を横に並べるときの短い見出し（単位込み）
 const SHORT_LABELS = {no:'番号', score:'総合', newScore:'新総合', rpm:'負荷時rpm', rpmL:'負荷L', rpmH:'負荷H', rpmNl:'無負荷rpm', w:'電力W', date:'計測日', owner:'所有者'};
 
-// その種類の総合点(番号 → {score, rank, total, parts})。全員分の最新計測で出す(所有者の絞り込みは使わない)
+// その種類の総合点(番号 → {score, rank, total, parts})。全員分の全計測で出す(balance側で番号ごとに一番新しいver2の回を選ぶ)
 function balanceMap(key){
   if(!window.MotorBalance) return new Map();
-  return MotorBalance.balanceScores(getDisplayRows(key).map(r => r.latest), refOf(key));
+  return MotorBalance.balanceScores(getDisplayRows(key).flatMap(r => r.history), refOf(key));
 }
 
 // その種類の新総合(試し)(番号 → {score, rank, total, parts})。総合と同じく全員分の最新計測で出す
 function newScoreMap(key){
   if(!window.MotorBalance || !MotorBalance.newScores) return new Map();
-  return MotorBalance.newScores(getDisplayRows(key).map(r => r.latest));
+  return MotorBalance.newScores(getDisplayRows(key).flatMap(r => r.history));
 }
 
 // その種類の総合点の基準(速さ・粘り・効率の 0 点と満点)。登録されている全員分の最新計測から自動で決める
 // (いちばん低い個体が 0 点、いちばん高い個体が満点)。値の違う負荷L・H の計測が 2 本以上なければ null
 function refOf(key, sourceDb){
   if(!window.MotorBalance) return null;
-  return MotorBalance.autoRef(getDisplayRows(key, sourceDb).map(r => r.latest));
+  return MotorBalance.autoRef(getDisplayRows(key, sourceDb).flatMap(r => r.history));
 }
 
 // KaedeSystem 本体が読む db.refs を、今の記録から決まる基準にそろえる(保存のたびに呼ぶ)
