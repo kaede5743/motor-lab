@@ -2,7 +2,7 @@
 // 本体 test/battery_cell_math_test.cpp と同じ考え方(25±10℃・直近5回の最小・傾きは 0〜3)
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { irAt25, tempSlope, summarize, pairs, recordSig, yearOfMemo, SLOPE_DEF } = require('../battery.js');
+const { irAt25, tempSlope, summarize, pairs, recordSig, recordSigOld, yearOfMemo, SLOPE_DEF } = require('../battery.js');
 
 const r = (no, day, ir, tc = null, mah = 300) => ({ no, dt: `2026-11-${String(day).padStart(2, '0')} 10:00:00`, mah, ir, tc, why: 'PEAK' });
 
@@ -78,9 +78,14 @@ test('pairs: 比べられる回のある電池を値で並べ、差の小さい�
   assert.ok(Math.abs(p[1].diff - 1) < 1e-9);
 });
 
-test('recordSig: 受け口と同じ印', () => {
-  assert.equal(recordSig(r(1, 28, 117.6)), '2026-11-28 10:00:00|300|117.6');
-  assert.equal(recordSig(r(1, 28, null)), '2026-11-28 10:00:00|300|');
+test('recordSig: 番号入りの印(同じ秒・同じ量・同じ抵抗の別の電池と区別する)、旧い印も残す', () => {
+  assert.equal(recordSig(r(1, 28, 117.6)), '1|2026-11-28 10:00:00|300|117.6');
+  assert.equal(recordSig(r(1, 28, null)), '1|2026-11-28 10:00:00|300|');
+  // 同じ日時・量・抵抗でも番号が違えば別の印(片方を消してももう片方は消えない)
+  assert.notEqual(recordSig(r(1, 28, 117.6)), recordSig(r(2, 28, 117.6)));
+  // 旧い受け口が照合する番号なしの印
+  assert.equal(recordSigOld(r(1, 28, 117.6)), '2026-11-28 10:00:00|300|117.6');
+  assert.equal(recordSigOld(r(2, 28, null)), '2026-11-28 10:00:00|300|');
 });
 
 test('summarize・tempSlope: ピーク以外で止まった回は値に使わないが回数には数える', () => {
@@ -103,4 +108,28 @@ test('yearOfMemo・pairs(年あり): 同じ生産年どうしだけ、年なし�
   const p = pairs(sums, { 1: 26, 3: 26, 5: 26, 2: 25, 4: 25 });
   assert.deepEqual(p.map((x) => [x.a, x.b]), [[2, 4], [1, 3]]);
   assert.equal(pairs(sums).length, 3);
+});
+
+test('pairs: 余りが一番少なくなる組み合わせを取る(真ん中を取って両端を余らせない)', () => {
+  // 差の小さい隣(42,43)から取ると 40 と 45 が余って 1組だけ。最適は 2組
+  const sums = [40, 42, 43, 45].map((val, i) => ({ no: i + 1, count: 1, val }));
+  const p = pairs(sums);
+  assert.deepEqual(p.map((x) => [x.a, x.b]), [[1, 2], [3, 4]]);
+  // 奇数本: 余らせるのは差の合計が一番小さくなる電池
+  const odd = [40, 41, 42, 60, 61].map((val, i) => ({ no: i + 1, count: 1, val }));
+  assert.deepEqual(pairs(odd).map((x) => [x.a, x.b]), [[1, 2], [4, 5]]);   // 42 が余る
+  const odd2 = [0, 100, 101].map((val, i) => ({ no: i + 1, count: 1, val }));
+  assert.deepEqual(pairs(odd2).map((x) => [x.a, x.b]), [[2, 3]]);          // 0 が余る
+  // 年が違えば余りが出ても組まない(26年の 3本では差の小さい 42,43 を組んで 40 が余る)
+  const years = { 1: 26, 2: 26, 3: 26, 4: 25 };
+  assert.deepEqual(pairs(sums, years).map((x) => [x.a, x.b]), [[2, 3]]);
+});
+
+test('pairs・summarize・tempSlope: 壊れたデータが混ざっても落ちない', () => {
+  assert.deepEqual(pairs(null), []);
+  assert.deepEqual(pairs([null, { no: 1, count: 1, val: NaN }, { no: 2, count: 1, val: '40' }]), []);
+  assert.deepEqual(summarize(null, 0.5), []);
+  assert.equal(summarize([null, r(1, 1, 40), { dt: '2026-11-01 10:00:00' }], 0.5).length, 1);
+  assert.deepEqual(tempSlope([null, undefined, 42]), { slope: SLOPE_DEF, used: 0 });
+  assert.equal(irAt25(null, 0.5), null);
 });

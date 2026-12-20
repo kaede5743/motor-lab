@@ -11,12 +11,13 @@
   const PAIR_MIN_COUNT = 1;   // 比べられる回が 1回あれば組む(本体と同じ。月 1回の測定でも最初の月から)
   const SLOPE_OUT = 15;        // 傾きを学ぶとき、その電池の中央値よりこれ以上高い回は外す(接触の悪い回)
 
-  const hasIr = (r) => typeof r.ir === 'number' && r.ir > 0;
-  const hasTemp = (r) => typeof r.tc === 'number' && Number.isFinite(r.tc);
+  const isRec = (r) => !!r && typeof r === 'object';
+  const hasIr = (r) => isRec(r) && typeof r.ir === 'number' && Number.isFinite(r.ir) && r.ir > 0;
+  const hasTemp = (r) => isRec(r) && typeof r.tc === 'number' && Number.isFinite(r.tc);
   // ペア・劣化の値に使う回: ピークで止まった回だけ(電圧上限・伸びなくなったで止まった回は満充電になりきっていないことがある)
-  const peakStop = (r) => r.why === 'PEAK';
+  const peakStop = (r) => isRec(r) && r.why === 'PEAK';
   // 比べられる回: ピークか測るだけ(RE)・怪しい印なし・測れた(本体の cellComparable と同じ)
-  const comparable = (r) => (r.why === 'PEAK' || r.why === 'RE') && !r.sus && hasIr(r);
+  const comparable = (r) => isRec(r) && (r.why === 'PEAK' || r.why === 'RE') && !r.sus && hasIr(r);
   const tempUsable = (r) => hasTemp(r) && hasIr(r) && Math.abs(r.tc - T_REF) <= T_WIN;
 
   // 記録 1つの 25℃の値。測れなかった回・25±10℃ の外は null。温度のない記録はそのままの値
@@ -31,7 +32,7 @@
   const median = (a) => { const v = [...a].sort((x, y) => x - y); const m = v.length; return m % 2 ? v[(m - 1) / 2] : (v[m / 2 - 1] + v[m / 2]) / 2; };
   function tempSlope(recs) {
     const by = new Map();
-    for (const r of recs) {
+    for (const r of Array.isArray(recs) ? recs : []) {
       if (!comparable(r) || !tempUsable(r)) continue;
       if (!by.has(r.no)) by.set(r.no, []);
       by.get(r.no).push(r);
@@ -55,10 +56,15 @@
   // change = val − first(比べられる回が 2回以上のとき)。valDt = val の回の日時
   function summarize(recs, slope) {
     const by = new Map();
-    for (const r of recs) { if (!by.has(r.no)) by.set(r.no, []); by.get(r.no).push(r); }
+    // 壊れた記録(null・番号なし)が混ざっても画面全体が落ちないように外す
+    for (const r of Array.isArray(recs) ? recs : []) {
+      if (!isRec(r) || !Number.isInteger(r.no)) continue;
+      if (!by.has(r.no)) by.set(r.no, []);
+      by.get(r.no).push(r);
+    }
     const out = [];
     for (const [no, list] of by) {
-      const old = [...list].sort((a, b) => (a.dt < b.dt ? -1 : a.dt > b.dt ? 1 : 0));
+      const old = [...list].sort((a, b) => { const x = String(a.dt ?? ''), y = String(b.dt ?? ''); return x < y ? -1 : x > y ? 1 : 0; });
       const ok = old.map((r) => ({ r, v: comparable(r) ? irAt25(r, slope) : null })).filter((x) => x.v !== null);
       const lastOk = ok.length ? ok[ok.length - 1] : null;
       const last = old[old.length - 1];
@@ -72,7 +78,9 @@
     return out.sort((a, b) => a.no - b.no);
   }
 
-  // ペアの候補: 比べられる回のある電池を値で並べ、隣どうしで差の小さい組から取る(本体と同じ)
+  // ペアの候補: 比べられる回のある電池を値で並べ、余りが一番少なく、次に差の合計が一番小さい組み合わせを取る。
+  // (以前は差の小さい隣どうしから取る決め方で、[40,42,43,45] のように真ん中を取って両端が余ることがあった。
+  //  本体の決め方は従来のままなので、本体の表示と食い違うことがある)
   // メモの先頭「数字2桁-」を生産年として読む(例 "26-050C" → 26)。読めなければ null(受け口と同じ)
   function yearOfMemo(memo) {
     if (typeof memo !== 'string') return null;
@@ -80,35 +88,61 @@
     return m ? Number(m[1]) : null;
   }
 
-  // years = {番号: 年} を渡すと、年なしの電池を外し、同じ年どうしだけを組む(本体と同じ: 年 → 値の順に並べる)
+  // years = {番号: 年} を渡すと、年なしの電池を外し、同じ年どうしだけを組む(年 → 値の順に並べる)
+  // 値の直線上では、最適な組み合わせは隣どうしの組だけで作れる(交差・入れ子を隣どうしに直しても差の合計は増えない)ので、
+  // 年ごとに「余らせる / 隣と組む」を全部比べて一番よいものを選ぶ(電池が何本でも一瞬で終わる)。
+  // 返す順は差の小さい順(先頭が「おすすめ」)。差が同じときは並びの早い順。
   function pairs(sums, years = null) {
     const yr = (s) => (years ? (Number.isInteger(years[s.no]) ? years[s.no] : null) : 0);
-    const v = sums.filter((s) => s.count >= PAIR_MIN_COUNT && s.val !== null && s.val !== undefined && yr(s) !== null)
+    const v = (Array.isArray(sums) ? sums : [])
+      .filter((s) => isRec(s) && s.count >= PAIR_MIN_COUNT && Number.isFinite(s.val) && yr(s) !== null)
       .sort((a, b) => (yr(a) - yr(b)) || (a.val - b.val));
-    const used = new Array(v.length).fill(false);
     const out = [];
-    for (;;) {
-      let bi = -1, bd = Infinity;
-      for (let i = 0; i + 1 < v.length; i++) {
-        if (used[i] || used[i + 1]) continue;
-        if (yr(v[i]) !== yr(v[i + 1])) continue;
-        const d = v[i + 1].val - v[i].val;
-        if (d < bd) { bd = d; bi = i; }
+    for (let start = 0; start < v.length;) {
+      let end = start + 1;
+      while (end < v.length && yr(v[end]) === yr(v[start])) end++;
+      const g = v.slice(start, end);   // 同じ年の電池(値の順)
+      // dp[i] = g[i] から後ろの最良 {組の数, 差の合計, 次に組む相手(i+1)か余らせるか}
+      const dp = new Array(g.length + 1);
+      dp[g.length] = { n: 0, total: 0, take: false };
+      for (let i = g.length - 1; i >= 0; i--) {
+        const skip = dp[i + 1];
+        let best = { n: skip.n, total: skip.total, take: false };
+        if (i + 1 < g.length) {
+          const rest = dp[i + 2];
+          const take = { n: rest.n + 1, total: rest.total + (g[i + 1].val - g[i].val), take: true };
+          // 組の数が多い方、同じなら差の合計が小さい方。同点なら組む方(早い電池を余らせない)
+          if (take.n > best.n || (take.n === best.n && take.total <= best.total + 1e-9)) best = take;
+        }
+        dp[i] = best;
       }
-      if (bi < 0) break;
-      used[bi] = used[bi + 1] = true;
-      out.push({ a: v[bi].no, b: v[bi + 1].no, diff: bd });
+      for (let i = 0; i < g.length;) {
+        if (dp[i].take) {
+          out.push({ a: g[i].no, b: g[i + 1].no, diff: g[i + 1].val - g[i].val, pos: start + i });
+          i += 2;
+        } else i += 1;
+      }
+      start = end;
     }
-    return out;
+    return out.sort((x, y) => (x.diff - y.diff) || (x.pos - y.pos)).map(({ a, b, diff }) => ({ a, b, diff }));
   }
 
-  // 記録の印(受け口と同じ: 日時|mAh|内部抵抗を 0.1 に丸めたもの)
+  // 記録の印: 番号|日時|mAh|内部抵抗を 0.1 に丸めたもの。
+  // 以前は番号がなく、同じ秒・同じ量・同じ抵抗の別の電池まで一緒に消えてしまった。
+  // 受け口(スマホ側)が旧い印で「消した記録」を照合している間は、消すときに旧い印も一緒に残す(recordSigOld)。
   function recordSig(r) {
-    const ir = typeof r.ir === 'number' ? (Math.round(r.ir * 10) / 10).toFixed(1) : '';
-    return `${r.dt}|${r.mah}|${ir}`;
+    const x = isRec(r) ? r : {};
+    const ir = typeof x.ir === 'number' && Number.isFinite(x.ir) ? (Math.round(x.ir * 10) / 10).toFixed(1) : '';
+    return `${x.no}|${x.dt}|${x.mah}|${ir}`;
+  }
+  // 旧い印(日時|mAh|内部抵抗)。既に残っている削除印・旧い受け口との互換のためだけに使う
+  function recordSigOld(r) {
+    const x = isRec(r) ? r : {};
+    const ir = typeof x.ir === 'number' && Number.isFinite(x.ir) ? (Math.round(x.ir * 10) / 10).toFixed(1) : '';
+    return `${x.dt}|${x.mah}|${ir}`;
   }
 
-  const api = { comparable, yearOfMemo, peakStop, T_REF, T_WIN, SLOPE_DEF, irAt25, tempSlope, summarize, pairs, recordSig };
+  const api = { comparable, yearOfMemo, peakStop, T_REF, T_WIN, SLOPE_DEF, irAt25, tempSlope, summarize, pairs, recordSig, recordSigOld };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.BatteryLab = api;
 })(typeof window !== 'undefined' ? window : this);

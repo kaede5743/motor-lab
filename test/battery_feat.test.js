@@ -83,3 +83,35 @@ test('reasonByIr: 内部抵抗で 3つに分け、止めた理由の数と量の
   assert.equal(t[2].notPeakPct, 0);
   assert.deepEqual(reasonByIr(items.slice(0, 2)), []);
 });
+
+test('features: 最後の 3分の温度は欠測の間を跨いで出さない', () => {
+  // 温度が最後の 10秒だけ戻ってきた形。3分前の温度はないので tLast3 は出さない
+  // (以前は欠測の前の温度と比べて「3分の上がり」が大きく出て、入りきり判定を誤った)
+  const c = curve();
+  for (let s = 600; s < 890; s++) c.rows[s][4] = null;
+  const f = features(c, 'VMAX');
+  assert.equal(f.tLast3, undefined);
+  assert.equal(f.full, 'C');
+  // 3分前の温度はあるが、そのあと長く欠測して最後だけ戻った形も出さない
+  const c2 = curve();
+  for (let s = 730; s < 890; s++) c2.rows[s][4] = null;
+  assert.equal(features(c2, 'PEAK').tLast3, undefined);
+  // 短い欠測(10秒)なら今までどおり出る
+  const c3 = curve();
+  for (let s = 800; s < 810; s++) c3.rows[s][4] = null;
+  assert.ok(features(c3, 'PEAK').tLast3 >= 2.9);
+});
+
+test('features・reasonByIr: 壊れたデータでも落ちない', () => {
+  assert.deepEqual(features({ rows: 'x' }), { ver: FEAT_VER, n: 0 });
+  assert.deepEqual(features({}), { ver: FEAT_VER, n: 0 });
+  const f = features({ rows: Array.from({ length: 20 }, (_, s) => [s, 1400, 2000, null, 'x']), irFrom: -5 });
+  assert.equal(f.mah, null);
+  assert.deepEqual(reasonByIr(null), []);
+  assert.deepEqual(reasonByIr([null, { ir: '40', why: 'PEAK', mah: 300 }]), []);
+  const t = reasonByIr([
+    { ir: 30, why: 'PEAK', mah: '300' }, { ir: 31, why: 'PEAK', mah: 310 }, { ir: 32, why: 'PEAK', mah: null },
+  ]);
+  assert.equal(t[0].mahAll, null);  // 量が数でない群は平均を出さない
+  assert.equal(t[1].mahAll, 310);
+});
