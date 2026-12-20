@@ -716,20 +716,18 @@
        行をタップして開く計測履歴の画面（編集・速度・削除）に回す。
        番号の下に計測日・所有者を小さく、負荷時回転数の下に速さのバー */
     .table-wrap table tr{
-      /* 総合・新総合を並べても番号の横の計測日が切れないよう、点の列と間を少し詰める */
-      grid-template-columns:minmax(0, 1fr) 36px 36px 58px 58px 50px;
+      grid-template-columns:minmax(0, 1fr) 40px 62px 62px 54px;
       grid-template-areas:
-        "key  sc nsc rpm nl w"
-        "meta sc nsc rpm nl w";
+        "key  sc rpm nl w"
+        "meta sc rpm nl w";
       column-gap:4px;
       row-gap:2px;
       padding:8px 10px;
     }
-    .table-wrap table thead tr{grid-template-areas:"key sc nsc rpm nl w";}
+    .table-wrap table thead tr{grid-template-areas:"key sc rpm nl w";}
     .c-score{grid-area:sc;}
-    .c-newScore{grid-area:nsc;}
-    td.c-score, td.c-newScore{font-size:16px;font-variant-numeric:tabular-nums;}
-    td.c-score .delta, td.c-newScore .delta{display:block;margin-left:0;font-size:10px;line-height:1.2;color:var(--muted);}
+    td.c-score{font-size:16px;font-variant-numeric:tabular-nums;}
+    td.c-score .delta{display:block;margin-left:0;font-size:10px;line-height:1.2;color:var(--muted);}
     .table-wrap table tbody tr{cursor:pointer;-webkit-tap-highlight-color:transparent;}
     .table-wrap table tbody tr:active{background:rgba(255,255,255,.05);}
     .table-wrap table td.c-date,
@@ -936,7 +934,7 @@
 <header>
   <div class="eyebrow">MINI 4WD &nbsp;/&nbsp; MOTOR DATABASE</div>
   <h1>モーターラボ<span>モーター管理</span></h1>
-  <p class="measure-note">KaedeSystem モーターマネージャーの「計測」での測定値です（セレクター付き 負荷L: 2.3V・10秒 → 2.8V・105mΩ・10秒 ／ 負荷H: 2.8V・105mΩ・10秒 ／ 無負荷: 3.0V・10秒。負荷時回転数と消費電力は 負荷L と 負荷H の平均。総合は 速さ50・粘り20・効率20・安定性10 の配分で、機種ごとの基準(速さ・粘り・効率は登録されているモーターの最低を 0 点・最高を満点として自動で決める。安定性は ばらつき 3〜0%)に対する個体ごとの点）。</p>
+  <p class="measure-note">KaedeSystem モーターマネージャーの「計測」での測定値です（セレクター付き 負荷L: 2.3V・10秒 → 2.8V・105mΩ・10秒 ／ 負荷H: 2.8V・105mΩ・10秒 ／ 無負荷: 3.0V・10秒。負荷時回転数と消費電力は 負荷L と 負荷H の平均。総合は 負荷L30・負荷H40・効率20・安定性10 の配分で、その機種の登録モーターの中央値が基準です（中央値ちょうどで各項目半分、負荷L・H は中央値の±3%、効率は±6%で満点/0。安定性は ばらつき 3〜0%）。機種ごとに中央値を基準にするので、機種が違っても点の分布はそろいますが、絶対性能の比較にはなりません）。</p>
   <div class="sync-status" id="sync-status" title="押すとクラウド同期の再接続・再送を試します">● ローカル保存のみ</div>
   <div class="schema-warning" id="schema-warning" style="display:none;"></div>
   <div class="sister-apps">
@@ -1135,7 +1133,7 @@
 <script src="https://www.gstatic.com/firebasejs/10.13.2/firebase-firestore-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.13.2/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.13.2/firebase-functions-compat.js"></script>
-<!-- 総合点(速さ50・粘り20・効率20・安定性10)。KaedeSystem 本体と同じ式 -->
+<!-- 総合点(負荷L30・負荷H40・効率20・安定性10、機種ごとの中央値基準)。KaedeSystem 本体と同じ式 -->
 <script src="balance.js"></script>
 <script src="guide.js"></script>
 
@@ -1755,8 +1753,6 @@ const COLUMNS = [
   {key:'no',   label:'番号',   sortable:true, type:'text'},
   // 総合点は保存した値ではなく、表示のたびに balance.js で出す(entry には書かない)
   {key:'score',label:'総合 (点)', sortable:true, type:'num'},
-  // 新総合(試し): 負荷L・負荷H・消費電力の真ん中・安定性。今の総合と並べて体感に合うかを見る
-  {key:'newScore',label:'新総合 (点)', sortable:true, type:'num'},
   {key:'rpm',  label:'負荷時回転数 (rpm)', sortable:true, type:'num'},
   {key:'rpmL', label:'負荷L (rpm)', sortable:true, type:'num'},
   {key:'rpmH', label:'負荷H (rpm)', sortable:true, type:'num'},
@@ -1788,7 +1784,7 @@ function escapeHtml(str){
 }
 
 // スマホのカードで数値を横に並べるときの短い見出し（単位込み）
-const SHORT_LABELS = {no:'番号', score:'総合', newScore:'新総合', rpm:'負荷時rpm', rpmL:'負荷L', rpmH:'負荷H', rpmNl:'無負荷rpm', w:'電力W', date:'計測日', owner:'所有者'};
+const SHORT_LABELS = {no:'番号', score:'総合', rpm:'負荷時rpm', rpmL:'負荷L', rpmH:'負荷H', rpmNl:'無負荷rpm', w:'電力W', date:'計測日', owner:'所有者'};
 
 // その種類の総合点(番号 → {score, rank, total, parts})。全員分の全計測で出す(balance側で番号ごとに一番新しいver2の回を選ぶ)
 function balanceMap(key){
@@ -1796,17 +1792,11 @@ function balanceMap(key){
   return MotorBalance.balanceScores(getDisplayRows(key).flatMap(r => r.history), refOf(key));
 }
 
-// その種類の新総合(試し)(番号 → {score, rank, total, parts})。総合と同じく全員分の最新計測で出す
-function newScoreMap(key){
-  if(!window.MotorBalance || !MotorBalance.newScores) return new Map();
-  return MotorBalance.newScores(getDisplayRows(key).flatMap(r => r.history));
-}
-
-// その種類の総合点の基準(速さ・粘り・効率の 0 点と満点)。登録されている全員分の最新計測から自動で決める
-// (いちばん低い個体が 0 点、いちばん高い個体が満点)。値の違う負荷L・H の計測が 2 本以上なければ null
+// その種類の総合点の基準(負荷L・負荷H・効率の中央値×2)。登録されている全員分の最新計測から決める。
+// 個体が 2 本未満なら null
 function refOf(key, sourceDb){
   if(!window.MotorBalance) return null;
-  return MotorBalance.autoRef(getDisplayRows(key, sourceDb).flatMap(r => r.history));
+  return MotorBalance.medianRef(getDisplayRows(key, sourceDb).flatMap(r => r.history));
 }
 
 // KaedeSystem 本体が読む db.refs を、今の記録から決まる基準にそろえる(保存のたびに呼ぶ)
@@ -2196,9 +2186,8 @@ function renderRows(){
   const groupStats = getGroupStats(currentKey);
 
   const bal = balanceMap(currentKey);
-  const nsc = newScoreMap(currentKey);
   const life = lifeLineFor(currentKey);
-  const scoreMaps = {score: bal, newScore: nsc};
+  const scoreMaps = {score: bal};
   const valueOf = (row) => scoreMaps[col.key] ? (scoreMaps[col.key].has(row.no) ? scoreMaps[col.key].get(row.no).score : NaN) : row.latest[col.key];
 
   rows.sort((x,y) => {
@@ -2275,19 +2264,8 @@ function renderRows(){
     tagCell(tdScore, 'score');
     tdScore.innerHTML = b ? `${escapeHtml(b.score)}<span class="delta">${escapeHtml(b.rank)}位</span>` : '—';
     if(!b) tdScore.title = refOf(currentKey) ? '負荷L・H の計測だけ' : '計測(負荷L・H)が2本以上そろうと出ます';
-    if(b) tdScore.title = `速さ ${Math.round(b.parts.speed*100)}・粘り ${Math.round(b.parts.drop*100)}・効率 ${Math.round(b.parts.eff*100)}・安定 ${Math.round(b.parts.stab*100)}`;
+    if(b) tdScore.title = `負荷L ${Math.round(b.parts.l*100)}・負荷H ${Math.round(b.parts.h*100)}・効率 ${Math.round(b.parts.eff*100)}・安定 ${Math.round(b.parts.stab*100)}（機種の中央値が基準）`;
     tr.appendChild(tdScore);
-
-    // 新総合(試し)
-    const nb = nsc.get(row.no);
-    const tdNew = document.createElement('td');
-    tdNew.className = 'num';
-    tagCell(tdNew, 'newScore');
-    tdNew.innerHTML = nb ? `${escapeHtml(nb.score)}<span class="delta">${escapeHtml(nb.rank)}位</span>` : '—';
-    tdNew.title = nb
-      ? `新総合(試し) 負荷L ${Math.round(nb.parts.l*100)}・負荷H ${Math.round(nb.parts.h*100)}・電力 ${Math.round(nb.parts.power*100)}・安定 ${Math.round(nb.parts.stab*100)}`
-      : '計測(負荷L・H)が2本以上そろうと出ます';
-    tr.appendChild(tdNew);
 
     const rpmCell = cellMarkup(e.rpm, row.previous && row.previous.rpm, avg.rpm, 0);
     const tdRpm = document.createElement('td');
@@ -3074,16 +3052,10 @@ function renderMotorDetail(row){
   let html = '<div class="md-grid">';
   html += detailCard('総合', b ? escapeHtml(b.score) : '—', '点',
     b ? `<div class="md-sub">${escapeHtml(b.rank)}位 / ${escapeHtml(b.total)}台</div>`
-      + `<div class="md-sub">速さ${Math.round(b.parts.speed*100)} 粘り${Math.round(b.parts.drop*100)}</div>`
+      + `<div class="md-sub">負荷L${Math.round(b.parts.l*100)} 負荷H${Math.round(b.parts.h*100)}</div>`
       + `<div class="md-sub">効率${Math.round(b.parts.eff*100)} 安定${Math.round(b.parts.stab*100)}</div>`
       : !refOf(currentKey) ? '<div class="md-sub">計測が2本以上で採点</div>'
       : '<div class="md-sub">負荷L・H の計測のみ</div>');
-  const nb = newScoreMap(currentKey).get(row.no);
-  html += detailCard('新総合(試し)', nb ? escapeHtml(nb.score) : '—', '点',
-    nb ? `<div class="md-sub">${escapeHtml(nb.rank)}位 / ${escapeHtml(nb.total)}台</div>`
-      + `<div class="md-sub">負荷L${Math.round(nb.parts.l*100)} 負荷H${Math.round(nb.parts.h*100)}</div>`
-      + `<div class="md-sub">電力${Math.round(nb.parts.power*100)} 安定${Math.round(nb.parts.stab*100)}</div>`
-      : '<div class="md-sub">計測が2本以上で採点</div>');
   // 寿命の見張り(一番良かった回 → 最新)
   const ln = lifeLineFor(currentKey);
   const lc = ln ? MotorGuide.lifeCheck(row.history.slice().reverse(), ln.line) : null;
@@ -3118,7 +3090,7 @@ function renderMotorDetail(row){
   html += detailCard('計測', String(row.count), '回',
     `<div class="md-sub">最新</div><div class="md-sub">${escapeHtml(shortDate(e.date))}</div>`);
   html += '</div>';
-  html += '<div class="md-legend">総合＝速さ50・粘り(負荷H÷負荷L)20・効率(負荷時÷消費電力)20・安定性10 の配分で、機種ごとの基準(速さ・粘り・効率は登録されているモーターの最低を 0 点・最高を満点として自動で決める。安定性は ばらつき 3〜0%)に対する個体ごとの点（負荷L・H の計測だけ）。回転の粘り＝負荷時÷無負荷（負荷で回転が落ちにくいほど高い）／電力あたり回転＝負荷時÷消費電力（同じ速さで電気を食わないほど高い）。順位は同じ種類の全モーターの最新計測で比較。</div>';
+  html += '<div class="md-legend">総合＝負荷L30・負荷H40・効率(負荷時÷消費電力)20・安定性10 の配分で、その機種の登録モーターの中央値が基準（中央値ちょうどで各項目半分、負荷L・H は中央値の±3%、効率は±6%で満点/0。安定性は ばらつき 3〜0%）。機種ごとに中央値を基準にするので機種が違っても点の分布はそろうが、絶対性能の比較にはならない（負荷L・H の計測だけ）。回転の粘り＝負荷時÷無負荷（負荷で回転が落ちにくいほど高い）／電力あたり回転＝負荷時÷消費電力（同じ速さで電気を食わないほど高い）。順位は同じ種類の全モーターの最新計測で比較。</div>';
 
   // 履歴（負荷時回転数）から見える変化
   const series = row.history.slice().reverse().map(x => num(x.rpm)).filter(v => v !== null); // 古い→新しい
