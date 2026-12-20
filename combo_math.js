@@ -7,7 +7,7 @@
 // 休止電圧と「すぐの分の割合」を深い記録のない電池に仮置きして、条件をそろえる。
 (function (root) {
   const V_CELL_DEF = 1400;      // 深い記録が 1本もないときの電圧 mV/本(2本で 2.8V = モーター計測と同じ)
-  const FEAT_VER = 1;           // battery_feat.js の FEAT_VER と合わせる(合わない古い指標は使わない)
+  const FEAT_VER = 2;           // battery_feat.js の FEAT_VER と合わせる(合わない古い指標は使わない)
   const DEV_CV = 1;             // 本体の充電の形の版(cv)。合わない形から出した指標は使わない
   const RM_MAX = 2;             // Ω。これより大きい・0 以下は式に乗らない個体
   const KE_MIN = 2e-5, KE_MAX = 1e-3;   // V/rpm。3V で 3000〜150000rpm の外は式に乗らない個体
