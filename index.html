@@ -71,6 +71,11 @@
   }
   .sync-status.on{color:#5ee6a0;}
   .sync-status.error{color:var(--danger);}
+  .sync-status{cursor:pointer;}
+  .schema-warning{
+    margin-top:10px;padding:10px 14px;border-radius:8px;font-size:12px;line-height:1.6;
+    background:rgba(255,92,92,.12);border:1px solid rgba(255,92,92,.4);color:var(--danger);
+  }
   .sister-apps{
     margin-top:14px;
     display:flex;
@@ -932,7 +937,8 @@
   <div class="eyebrow">MINI 4WD &nbsp;/&nbsp; MOTOR DATABASE</div>
   <h1>モーターラボ<span>モーター管理</span></h1>
   <p class="measure-note">KaedeSystem モーターマネージャーの「計測」での測定値です（セレクター付き 負荷L: 2.3V・10秒 → 2.8V・105mΩ・10秒 ／ 負荷H: 2.8V・105mΩ・10秒 ／ 無負荷: 3.0V・10秒。負荷時回転数と消費電力は 負荷L と 負荷H の平均。総合は 速さ50・粘り20・効率20・安定性10 の配分で、機種ごとの基準(速さ・粘り・効率は登録されているモーターの最低を 0 点・最高を満点として自動で決める。安定性は ばらつき 3〜0%)に対する個体ごとの点）。</p>
-  <div class="sync-status" id="sync-status">● ローカル保存のみ</div>
+  <div class="sync-status" id="sync-status" title="押すとクラウド同期の再接続・再送を試します">● ローカル保存のみ</div>
+  <div class="schema-warning" id="schema-warning" style="display:none;"></div>
   <div class="sister-apps">
     <span class="sister-apps-label">race_manager登録者の連携アプリ</span>
     <a href="https://kaede-calendar.web.app" target="_blank" rel="noopener">レースカレンダー</a>
@@ -1049,7 +1055,7 @@
     </div>
     <div class="modal-body">
       <section class="ranking-section">
-        <h4 class="ranking-section-title">速さ部門（負荷時回転数）</h4>
+        <h4 class="ranking-section-title">速さ部門（各モーターの最新計測・負荷時回転数）</h4>
         <table class="modal-table ranking-table">
           <thead><tr><th>順位</th><th>所有者</th><th>番号</th><th>rpm</th></tr></thead>
           <tbody id="ranking-speed-tbody"></tbody>
@@ -1148,6 +1154,7 @@ const firebaseConfig = {
 
 const syncStatusEl = document.getElementById('sync-status');
 let cloudEnabled = false;
+let firestoreDb = null;
 let firestoreDocRef = null;
 let auth = null;
 let functionsInstance = null;
@@ -1160,7 +1167,8 @@ function setSyncStatus(text, cls){
 
 try{
   firebase.initializeApp(firebaseConfig);
-  firestoreDocRef = firebase.firestore().collection('kaedeMotorLab').doc('main');
+  firestoreDb = firebase.firestore();
+  firestoreDocRef = firestoreDb.collection('kaedeMotorLab').doc('main');
   auth = firebase.auth();
   functionsInstance = firebase.app().functions('asia-northeast1');
   cloudEnabled = true;
@@ -1191,100 +1199,464 @@ const ALL_MOTORS = [];
 AXIS_GROUPS.forEach(g => g.types.forEach(t => ALL_MOTORS.push({axis:g.axis, axisLabel:g.label, name:t, key:motorKey(g.axis,t)})));
 
 /* ---------- 保存機構（デュアルフォールバック＋クラウド同期） ---------- */
+// 保存は「最後にクラウドと合っていた状態(cloudBase)と今の db の差分」だけを、
+// トランザクションで読んだ最新のクラウドデータへ適用して書く。丸ごと上書きしないので、
+// 他の端末がその間に足した計測を消さない。
 const STORAGE_KEY = 'kaede_motor_lab_v1';
 let memoryStore = null; // localStorage が使えない環境用のフォールバック
 
-function loadAll(){
-  try{
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if(raw) return JSON.parse(raw);
-  }catch(e){ /* localStorage 不可 → メモリへ */ }
-  if(memoryStore) return memoryStore;
-  return { entries:{}, sort:{} };
+// データの形式。2 = KaedeSystem の「計測」（負荷時回転数・無負荷回転数・消費電力）。
+// これと違う形式のデータは中身を消さず、読み取り専用＋警告で開く（上書きしない）。
+const DB_SCHEMA = 2;
+let isMaster = false;        // race_manager でマスター権限を持つ人
+let schemaLocked = false;    // 対応していない形式のデータを見ている間は保存しない
+let cloudDataLocked = false; // クラウドのデータが壊れている間は上書きしない
+const schemaWarningEl = document.getElementById('schema-warning');
+
+function isPlainObject(v){ return v !== null && typeof v === 'object' && !Array.isArray(v); }
+function cloneJson(v){ return v === undefined ? undefined : JSON.parse(JSON.stringify(v)); }
+// 番号などに "__proto__" が入ってもオブジェクトを壊さないよう、代入は必ずこれを通す
+function defineOwn(obj, key, value){
+  Object.defineProperty(obj, key, {value, writable:true, enumerable:true, configurable:true});
+}
+// キーの順番に依らない文字列化（計測の同一判定・差分の判定に使う）
+function stableStringify(v){
+  if(v === undefined) return 'undefined';
+  if(v === null || typeof v !== 'object') return JSON.stringify(v);
+  if(Array.isArray(v)) return '[' + v.map(stableStringify).join(',') + ']';
+  return '{' + Object.keys(v).sort().map(k => JSON.stringify(k) + ':' + stableStringify(v[k])).join(',') + '}';
 }
 
-// ローカル（この端末）にだけ保存。クラウドへは送らない
+function freshDb(){
+  return {schema:DB_SCHEMA, entries:{}, sort:{}, owners:[], refs:{}, retired:{}, deleted:{}};
+}
+
+const ENTRY_TEXT_FIELDS = ['no', 'owner', 'date'];
+const ENTRY_NUM_FIELDS = ['rpm', 'rpmL', 'rpmH', 'rpmNl', 'w', 'wL', 'wH', 'vL', 'vH', 'iL', 'iH', 'cvL', 'cvH'];
+// 壊れた値（型違いなど）で描画が落ちないよう、計測1件を安全な形にそろえる
+function sanitizeEntry(e){
+  if(!isPlainObject(e)) return null;
+  const out = {};
+  Object.keys(e).forEach(k => defineOwn(out, k, e[k]));
+  ENTRY_TEXT_FIELDS.forEach(k => {
+    const v = out[k];
+    out[k] = typeof v === 'string' ? v : (typeof v === 'number' || typeof v === 'boolean') ? String(v) : '';
+  });
+  ENTRY_NUM_FIELDS.forEach(k => {
+    if(k in out && typeof out[k] !== 'string' && typeof out[k] !== 'number') delete out[k];
+  });
+  return out;
+}
+function sanitizeEntriesMap(raw){
+  const out = {};
+  if(isPlainObject(raw)){
+    Object.keys(raw).forEach(k => {
+      if(Array.isArray(raw[k])) defineOwn(out, k, raw[k].map(sanitizeEntry).filter(Boolean));
+    });
+  }
+  return out;
+}
+// 読み込んだデータを描画できる形にそろえる。未知の項目はそのまま残す（消さない）
+function sanitizeDb(raw){
+  const d = {};
+  Object.keys(raw).forEach(k => defineOwn(d, k, raw[k]));
+  d.entries = sanitizeEntriesMap(raw.entries);
+  d.retired = {};
+  if(isPlainObject(raw.retired)){
+    Object.keys(raw.retired).forEach(k => {
+      if(!Array.isArray(raw.retired[k])) return;
+      const groups = raw.retired[k].filter(isPlainObject).map(g => {
+        const out = {};
+        Object.keys(g).forEach(gk => defineOwn(out, gk, g[gk]));
+        out.no = typeof g.no === 'string' ? g.no : String(g.no ?? '');
+        out.retiredAt = typeof g.retiredAt === 'string' ? g.retiredAt : '';
+        out.entries = Array.isArray(g.entries) ? g.entries.map(sanitizeEntry).filter(Boolean) : [];
+        return out;
+      });
+      defineOwn(d.retired, k, groups);
+    });
+  }
+  d.deleted = {};
+  if(isPlainObject(raw.deleted)){
+    Object.keys(raw.deleted).forEach(k => {
+      if(Array.isArray(raw.deleted[k])) defineOwn(d.deleted, k, raw.deleted[k].filter(v => typeof v === 'string'));
+    });
+  }
+  d.owners = Array.isArray(raw.owners) ? raw.owners.filter(v => typeof v === 'string') : [];
+  d.sort = {};
+  if(isPlainObject(raw.sort)){
+    Object.keys(raw.sort).forEach(k => {
+      const v = raw.sort[k];
+      if(isPlainObject(v) && typeof v.col === 'string' && (v.dir === 'asc' || v.dir === 'desc')){
+        defineOwn(d.sort, k, {col:v.col, dir:v.dir});
+      }
+    });
+  }
+  d.refs = isPlainObject(raw.refs) ? cloneJson(raw.refs) : {};
+  return d;
+}
+function dbHasData(raw){
+  const anyList = (m) => isPlainObject(m) && Object.keys(m).some(k => Array.isArray(m[k]) && m[k].length);
+  return anyList(raw.entries) || anyList(raw.retired)
+    || (Array.isArray(raw.owners) && raw.owners.length > 0);
+}
+// 文字列を db として読む。壊れていれば ok:false、対応していない形式なら locked:true
+function parseDbPayload(text){
+  if(typeof text !== 'string') return {ok:false};
+  let raw;
+  try{ raw = JSON.parse(text); }catch(e){ return {ok:false}; }
+  if(!isPlainObject(raw)) return {ok:false};   // "null"・配列・数値など
+  const d = sanitizeDb(raw);
+  if(raw.schema !== DB_SCHEMA){
+    // 計測が何も無い空のデータだけは、今の形式として初期化してよい
+    if(raw.schema === undefined && !dbHasData(raw)){ d.schema = DB_SCHEMA; return {ok:true, db:d, locked:false}; }
+    return {ok:true, db:d, locked:true};
+  }
+  return {ok:true, db:d, locked:false};
+}
+
+function loadAll(){
+  let raw = null;
+  try{ raw = localStorage.getItem(STORAGE_KEY); }catch(e){ /* localStorage 不可 → メモリへ */ }
+  if(raw){
+    const parsed = parseDbPayload(raw);
+    if(parsed.ok){
+      if(parsed.locked) schemaLocked = true;   // 形式違いのローカルデータは消さず読み取り専用で開く
+      return parsed.db;
+    }
+    // 壊れた値で起動できなくならないよう、初期値で上書きして次回も再現しないようにする
+    console.warn('ローカル保存データが壊れていたため初期化しました。');
+    const d = freshDb();
+    memoryStore = d;
+    try{ localStorage.setItem(STORAGE_KEY, JSON.stringify(d)); }catch(e){ /* メモリ保持のみ */ }
+    return d;
+  }
+  if(memoryStore) return memoryStore;
+  return freshDb();
+}
+
+let db = loadAll();
+// 最後にクラウドと合っていた状態。保存の差分はこれとの比較で出す。
+// 起動直後はローカル内容を基準にする（この画面で変えた分だけが差分になる）
+let cloudBase = cloneJson(db);
+let cloudDocKnown = false;   // クラウドにドキュメントがあると分かっているか
+let cloudUnsubscribe = null; // onSnapshot の解除用
+let cloudSyncError = false;
+let pendingPush = false;     // クラウドへ送れていない変更があるか
+let lastPushedPayload = null;
+
+function refreshEditPermission(){
+  canEdit = isMaster && !schemaLocked && !cloudDataLocked;
+  updateSchemaWarning();
+}
+function updateSchemaWarning(){
+  if(!schemaWarningEl) return;
+  const msgs = [];
+  if(schemaLocked) msgs.push('データの形式（schema）がこの画面の対応版と違うため、読み取り専用で表示しています。データを消さないよう保存は止めています。対応した版の画面で開いてください。');
+  if(cloudDataLocked) msgs.push('クラウドのデータが壊れているため、上書きしないよう保存を止めています（表示はこの端末のデータです）。');
+  schemaWarningEl.textContent = msgs.join(' ');
+  schemaWarningEl.style.display = msgs.length ? 'block' : 'none';
+}
+updateSchemaWarning();
+
+// ローカル（この端末）にだけ保存。クラウドへは送らない。保存できたら true
 function saveLocal(data){
   memoryStore = data;
   try{
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-  }catch(e){ /* 保存できない場合はメモリ保持のみ（このセッション内で維持） */ }
+    const text = JSON.stringify(data);
+    localStorage.setItem(STORAGE_KEY, text);
+    if(text.length > 4500000){
+      setSyncStatus('ローカル保存の容量が上限に近づいています', 'error');
+      return false;
+    }
+    return true;
+  }catch(e){
+    console.warn('ローカル保存に失敗しました（容量不足の可能性があります）', e);
+    setSyncStatus('ローカル保存できません（容量不足の可能性があります）', 'error');
+    return false;
+  }
 }
 
-// クラウド（Firestore）へ反映
-function pushToCloud(data){
-  if(!cloudEnabled || !firestoreDocRef) return;
-  firestoreDocRef.set({ payload: JSON.stringify(data), updatedAt: Date.now() })
-    .catch(err => {
-      console.warn('クラウド保存に失敗しました（この端末には保存されています）', err);
-      setSyncStatus('クラウド保存エラー（ローカルには保存済み）', 'error');
+/* ----- 差分の適用（自分の変更分だけを最新のデータへ反映する） ----- */
+// 配列の差分（足した分・消した分）を target へ適用する。
+// 編集は「古い1件を消して新しい1件を足す」形になるので、対応する組は同じ場所で置き換える
+// （並び順が変わると同日の計測の新旧判定がずれるため）。
+function applyArrayDelta(baseArr, localArr, targetArr, pairField){
+  const counts = new Map(); // 同一判定の文字列 → {delta, sample}
+  const bump = (item, d) => {
+    const sig = stableStringify(item);
+    const cur = counts.get(sig) || {delta:0, sample:item};
+    cur.delta += d;
+    if(d > 0) cur.sample = item;
+    counts.set(sig, cur);
+  };
+  (baseArr || []).forEach(item => bump(item, -1));
+  (localArr || []).forEach(item => bump(item, +1));
+  const removals = [], additions = [];
+  counts.forEach(({delta, sample}) => {
+    for(let n = 0; n < Math.abs(delta); n++) (delta > 0 ? additions : removals).push(sample);
+  });
+  const result = cloneJson(targetArr || []);
+  const indexOfSig = (item) => {
+    const sig = stableStringify(item);
+    return result.findIndex(x => stableStringify(x) === sig);
+  };
+  // 編集の組（消えた分と足した分が対応するもの）は、元の場所で置き換える
+  for(let r = removals.length - 1; r >= 0; r--){
+    const at = indexOfSig(removals[r]);
+    if(at < 0) continue;
+    let a = -1;
+    if(removals.length === 1 && additions.length === 1) a = 0;
+    else if(pairField) a = additions.findIndex(x => String(x[pairField] ?? '') === String(removals[r][pairField] ?? ''));
+    if(a >= 0){
+      result[at] = cloneJson(additions[a]);
+      additions.splice(a, 1);
+      removals.splice(r, 1);
+    }
+  }
+  removals.forEach(item => {
+    const at = indexOfSig(item);
+    if(at >= 0) result.splice(at, 1);
+  });
+  additions.forEach(item => result.push(cloneJson(item)));
+  return result;
+}
+
+// base→local の変更分を target（最新のクラウドデータ）へ適用した新しい db を返す
+function applyDiff(base, local, target){
+  const merged = cloneJson(target);
+  ['entries', 'retired', 'deleted', 'sort'].forEach(k => { if(!isPlainObject(merged[k])) merged[k] = {}; });
+  if(!Array.isArray(merged.owners)) merged.owners = [];
+  const handled = new Set(['entries', 'retired', 'deleted', 'owners', 'sort', 'refs', 'schema']);
+  // その他の項目は、自分の変更分だけ反映する（知らない項目は消さない）
+  new Set([...Object.keys(base), ...Object.keys(local)]).forEach(k => {
+    if(handled.has(k)) return;
+    if(stableStringify(local[k]) === stableStringify(base[k])) return;
+    if(k in local) defineOwn(merged, k, cloneJson(local[k]));
+    else delete merged[k];
+  });
+  [['entries', 'no'], ['retired', 'no'], ['deleted', null]].forEach(([field, pairField]) => {
+    const keys = new Set([...Object.keys(base[field] || {}), ...Object.keys(local[field] || {})]);
+    keys.forEach(k => {
+      const b = Array.isArray((base[field] || {})[k]) ? base[field][k] : [];
+      const l = Array.isArray((local[field] || {})[k]) ? local[field][k] : [];
+      if(stableStringify(b) === stableStringify(l)) return;
+      const t = Array.isArray(merged[field][k]) ? merged[field][k] : [];
+      let next = applyArrayDelta(b, l, t, pairField);
+      if(field === 'deleted') next = next.slice(-300);   // 削除の印は種別ごとに新しい方から300件（rememberDeleted と同じ）
+      defineOwn(merged[field], k, next);
     });
+  });
+  if(stableStringify(base.owners || []) !== stableStringify(local.owners || [])){
+    merged.owners = applyArrayDelta(base.owners || [], local.owners || [], merged.owners, null);
+  }
+  new Set([...Object.keys(base.sort || {}), ...Object.keys(local.sort || {})]).forEach(k => {
+    const b = (base.sort || {})[k], l = (local.sort || {})[k];
+    if(stableStringify(b) === stableStringify(l)) return;
+    if(l) defineOwn(merged.sort, k, cloneJson(l));
+    else delete merged.sort[k];
+  });
+  merged.schema = DB_SCHEMA;
+  syncRefs(merged);   // 総合点の基準はマージ後の記録から出し直す
+  return merged;
+}
+
+// クラウドへ送っていない自分の変更があるか（refs は記録から決まる値なので比べない）
+function hasPendingLocalChanges(){
+  try{
+    const preview = applyDiff(cloudBase, db, cloudBase);
+    const a = cloneJson(preview), b = cloneJson(cloudBase);
+    delete a.refs; delete b.refs;
+    return stableStringify(a) !== stableStringify(b);
+  }catch(e){
+    return stableStringify(db) !== stableStringify(cloudBase);
+  }
+}
+
+// db が丸ごと差し替わったあとの画面の追従（編集中・履歴モーダルは新しい db から探し直す）
+function refreshAfterDbReplace(){
+  reResolveEditingEntry();
+  renderOwnerOptions();
+  renderPanel();
+  refreshHistoryModal();
+}
+
+const FIRESTORE_PAYLOAD_WARN = 900000;    // この辺りから上限（1MiB）が近い
+const FIRESTORE_PAYLOAD_LIMIT = 1040000;  // ドキュメント上限1MiBに収まらない目安
+function payloadByteSize(text){
+  try{ return new TextEncoder().encode(text).length; }catch(e){ return text.length; }
+}
+
+let pushChain = Promise.resolve();
+// クラウド（Firestore）へ反映。トランザクションで最新を読んでから、自分の変更分だけ書く
+function pushToCloud(data){
+  if(!cloudEnabled || !firestoreDb || !firestoreDocRef) return;
+  if(!canEdit || schemaLocked || cloudDataLocked) return;   // 閲覧専用・形式違いでは書かない
+  pendingPush = true;
+  pushChain = pushChain.then(() => pushOnce()).catch(() => { /* pushOnce 内で処理済み */ });
+  return pushChain;
+}
+async function pushOnce(){
+  if(!canEdit || schemaLocked || cloudDataLocked){ pendingPush = false; return; }
+  if(cloudDocKnown && !hasPendingLocalChanges()){ pendingPush = false; return; }
+  const localSnapshot = cloneJson(db);
+  const baseSnapshot = cloneJson(cloudBase);
+  let payloadSize = 0;
+  const buildPayload = (data) => {
+    const payload = JSON.stringify(data);
+    payloadSize = payloadByteSize(payload);
+    if(payloadSize > FIRESTORE_PAYLOAD_LIMIT){
+      const err = new Error('データが大きすぎてクラウドに保存できません（約' + Math.round(payloadSize / 1024) + 'KB）。この端末には保存されています。');
+      err.code = 'payload-too-large';
+      throw err;
+    }
+    return payload;
+  };
+  try{
+    const merged = await firestoreDb.runTransaction(async (tx) => {
+      const snap = await tx.get(firestoreDocRef);
+      if(!snap.exists){
+        const payload = buildPayload(localSnapshot);
+        tx.set(firestoreDocRef, {payload, updatedAt: Date.now()});
+        lastPushedPayload = payload;
+        return localSnapshot;
+      }
+      const parsed = parseDbPayload(snap.data() && snap.data().payload);
+      if(!parsed.ok){
+        const err = new Error('クラウドのデータが壊れているため上書きしませんでした。');
+        err.code = 'cloud-locked-corrupt';
+        throw err;
+      }
+      if(parsed.locked){
+        const err = new Error('クラウドのデータ形式が違うため上書きしませんでした。');
+        err.code = 'cloud-locked-schema';
+        throw err;
+      }
+      const next = applyDiff(baseSnapshot, localSnapshot, parsed.db);
+      const payload = buildPayload(next);
+      tx.set(firestoreDocRef, {payload, updatedAt: Date.now()});
+      lastPushedPayload = payload;
+      return next;
+    });
+    cloudDocKnown = true;
+    pendingPush = false;
+    cloudBase = cloneJson(merged);
+    // 送信中にさらに変更していた分は残して、他端末の分と合わせる
+    db = stableStringify(db) === stableStringify(localSnapshot)
+      ? cloneJson(merged)
+      : applyDiff(localSnapshot, db, merged);
+    const localOk = saveLocal(db);
+    refreshAfterDbReplace();
+    if(payloadSize > FIRESTORE_PAYLOAD_WARN){
+      setSyncStatus('クラウド同期 有効（データが上限1MiBに近づいています）', 'error');
+    }else if(localOk){
+      setSyncStatus('クラウド同期 有効', 'on');
+    }
+  }catch(err){
+    pendingPush = true;   // 状態表示を押す・オンラインに戻る・次の保存で再送する
+    console.warn('クラウド保存に失敗しました（この端末には保存されています）', err);
+    if(err && err.code === 'cloud-locked-schema') schemaLocked = true;
+    if(err && err.code === 'cloud-locked-corrupt') cloudDataLocked = true;
+    if(schemaLocked || cloudDataLocked){ refreshEditPermission(); applyEditPermissionUI(); }
+    setSyncStatus(err && err.code === 'payload-too-large'
+      ? err.message
+      : 'クラウド保存エラー（ローカルには保存済み。状態表示を押すと再送）', 'error');
+  }
 }
 
 // 通常の保存はこちらを呼ぶ：ローカル保存＋クラウド保存の両方を行う
 function saveAll(data){
+  if(schemaLocked || cloudDataLocked) return;   // 形式違い・壊れたクラウドは上書きしない
   syncRefs(data);
   saveLocal(data);
-  pushToCloud(data);
+  if(canEdit) pushToCloud(data);
 }
 
-// データの形式。2 = KaedeSystem の「計測」（負荷時回転数・無負荷回転数・消費電力）。
-// それより前（電圧・電流・回転電力・回転数）のデータは計測方法が違うため、すべて削除する。
-const DB_SCHEMA = 2;
-
-// 読み込んだデータを今の形式にそろえる。古い形式の計測を消したときは true を返す
-function normalizeDb(d){
-  if(!d.entries) d.entries = {};
-  if(!d.sort) d.sort = {};
-  if(!d.owners) d.owners = [];
-  if(!d.refs || typeof d.refs !== 'object') d.refs = {};   // 総合点の基準(種類ごと。記録から自動で決めて本体へ渡す)
-  if(!d.retired || typeof d.retired !== 'object') d.retired = {};   // 引退したモーター(種類ごとに 1台ずつ {no, retiredAt, entries})
-  if(d.schema !== DB_SCHEMA){
-    d.entries = {};   // 古い計測はすべて削除（所有者の候補は残す）
-    d.sort = {};
-    d.schema = DB_SCHEMA;
-    return true;
+function detachCloudSync(){
+  if(cloudUnsubscribe){
+    try{ cloudUnsubscribe(); }catch(e){ /* 解除できなくても次で張り替える */ }
+    cloudUnsubscribe = null;
   }
-  return false;
 }
-
-let db = loadAll();
-if(normalizeDb(db)) saveLocal(db);
 
 // 他の端末からの更新をリアルタイムに受け取る（本人登録確認が済んでから attachCloudSync() で開始する）
 function attachCloudSync(){
-  if(!cloudEnabled) return;
-  firestoreDocRef.onSnapshot((docSnap) => {
+  if(!cloudEnabled || !firestoreDocRef || cloudUnsubscribe) return;   // 二重に張らない
+  cloudSyncError = false;
+  cloudUnsubscribe = firestoreDocRef.onSnapshot((docSnap) => {
     if(docSnap.metadata.hasPendingWrites){
       // 自分自身の書き込みのエコー（サーバー確認前）は無視
       setSyncStatus('クラウド同期 有効', 'on');
       return;
     }
     if(!docSnap.exists){
-      // クラウドにまだデータがない → 今のローカル内容をアップロードして初期化
-      pushToCloud(db);
+      // クラウドにまだデータがない → 編集できる人だけが今のローカル内容で初期化する
+      cloudDocKnown = false;
+      if(canEdit) pushToCloud(db);
+      setSyncStatus(canEdit ? 'クラウド同期 有効' : 'クラウド同期 有効（閲覧専用）', 'on');
+      return;
+    }
+    const payload = docSnap.data() && docSnap.data().payload;
+    if(payload === lastPushedPayload){
+      // 自分の保存がそのまま返ってきただけ。画面の db（送信後の変更を含む）は触らない
+      const parsed = parseDbPayload(payload);
+      if(parsed.ok && !parsed.locked) cloudBase = cloneJson(parsed.db);
+      cloudDocKnown = true;
       setSyncStatus('クラウド同期 有効', 'on');
       return;
     }
-    try{
-      const parsed = JSON.parse(docSnap.data().payload);
-      db = parsed;
-      const migrated = normalizeDb(db);
-      saveLocal(db);
-      // 古い形式のままのクラウドは、編集できる人（マスター）が開いたときに新しい形式で上書きする
-      if(migrated && canEdit) pushToCloud(db);
-      if(typeof renderOwnerOptions === 'function') renderOwnerOptions();
-      if(typeof renderPanel === 'function') renderPanel();
-      setSyncStatus('クラウド同期 有効（他端末の更新を反映）', 'on');
-    }catch(e){
-      console.warn('クラウドデータの読み込みに失敗しました', e);
+    const parsed = parseDbPayload(payload);
+    if(!parsed.ok){
+      // 壊れたクラウドデータで手元の表示を消したり、上書きしたりしない
+      cloudDataLocked = true;
+      refreshEditPermission();
+      applyEditPermissionUI();
+      console.warn('クラウドデータが壊れているため読み込みを止めました。');
+      setSyncStatus('クラウドのデータが壊れています（上書きしません）', 'error');
+      return;
     }
+    cloudDocKnown = true;
+    if(parsed.locked){
+      // 対応していない形式：表示だけして、保存は止める（データは消さない）
+      schemaLocked = true;
+      cloudDataLocked = false;
+      db = parsed.db;
+      cloudBase = cloneJson(parsed.db);
+      refreshEditPermission();
+      applyEditPermissionUI();
+      if(editingRef) exitEditMode();
+      refreshAfterDbReplace();
+      setSyncStatus('読み取り専用（データ形式が違います）', 'error');
+      return;
+    }
+    const wasLocked = schemaLocked || cloudDataLocked;
+    schemaLocked = false;
+    cloudDataLocked = false;
+    if(wasLocked){ refreshEditPermission(); applyEditPermissionUI(); }
+    // 送れていない自分の変更があるときは、受け取った最新へ重ねてから送り直す（消さない）
+    const hadPending = canEdit && hasPendingLocalChanges();
+    db = hadPending ? applyDiff(cloudBase, db, parsed.db) : parsed.db;
+    cloudBase = cloneJson(parsed.db);
+    const localOk = saveLocal(db);
+    refreshAfterDbReplace();
+    if(localOk) setSyncStatus('クラウド同期 有効（他端末の更新を反映）', 'on');
+    if(hadPending) pushToCloud(db);
   }, (err) => {
-    console.warn('クラウド同期でエラーが発生しました。ローカル保存のみで動作します。', err);
-    cloudEnabled = false;
-    setSyncStatus('ローカル保存のみ（同期エラー）', 'error');
+    console.warn('クラウド同期でエラーが発生しました。状態表示を押すと再接続します。', err);
+    cloudUnsubscribe = null;   // 張り直せるようにする（cloudEnabled は落とさない）
+    cloudSyncError = true;
+    setSyncStatus('ローカル保存のみ（同期エラー。状態表示を押すと再接続）', 'error');
   });
 }
+
+// 同期エラー・送信失敗からの再接続経路（状態表示クリック／オンライン復帰）
+function retryCloudSync(){
+  if(!cloudEnabled) return;
+  attachCloudSync();
+  if(canEdit && pendingPush) pushToCloud(db);
+}
+syncStatusEl.addEventListener('click', retryCloudSync);
+window.addEventListener('online', retryCloudSync);
 
 let currentKey = ALL_MOTORS[0].key;
 
@@ -1432,17 +1804,17 @@ function newScoreMap(key){
 
 // その種類の総合点の基準(速さ・粘り・効率の 0 点と満点)。登録されている全員分の最新計測から自動で決める
 // (いちばん低い個体が 0 点、いちばん高い個体が満点)。値の違う負荷L・H の計測が 2 本以上なければ null
-function refOf(key){
+function refOf(key, sourceDb){
   if(!window.MotorBalance) return null;
-  return MotorBalance.autoRef(getDisplayRows(key).map(r => r.latest));
+  return MotorBalance.autoRef(getDisplayRows(key, sourceDb).map(r => r.latest));
 }
 
 // KaedeSystem 本体が読む db.refs を、今の記録から決まる基準にそろえる(保存のたびに呼ぶ)
 function syncRefs(data){
-  if(!window.MotorBalance || data !== db) return;
-  const refs = {};
+  if(!window.MotorBalance || !data) return;
+  const refs = Object.create(null);
   Object.keys(data.entries || {}).forEach(key => {
-    const r = refOf(key);
+    const r = refOf(key, data);
     if(r) refs[key] = r;
   });
   data.refs = refs;
@@ -1456,8 +1828,11 @@ function tagCell(td, key){
 }
 
 function getMotor(key){ return ALL_MOTORS.find(m => m.key===key); }
-function getEntries(key){ if(!db.entries[key]) db.entries[key]=[]; return db.entries[key]; }
-function getSort(key){ if(!db.sort[key]) db.sort[key] = {col:'rpm', dir:'desc'}; return db.sort[key]; }
+function getEntries(key){ if(!Array.isArray(db.entries[key])) db.entries[key]=[]; return db.entries[key]; }
+function getSort(key){
+  const s = db.sort[key];
+  return (s && typeof s.col === 'string') ? s : {col:'rpm', dir:'desc'};
+}
 
 // key→「両軸 ハイパーダッシュ」のような表示ラベル
 function motorLabel(key){
@@ -1466,7 +1841,8 @@ function motorLabel(key){
   return (m.axis === 'single' ? '片軸' : '両軸') + ' ' + m.name;
 }
 
-// 選択中のモーター種別(key)内で、所有者ごとの自己ベスト（最速・最効率）を集計する
+// 選択中のモーター種別(key)内で、所有者ごとのベストを集計する。
+// 対象は各モーターの最新計測だけ（過去の最高値ではない。今の調子の比べ）
 function computeOwnerRanking(key){
   const bestSpeed = new Map(); // owner -> {owner, rpm, no}
 
@@ -1545,15 +1921,18 @@ function sortByDateThenIndex(list, arr){
 }
 
 // 「番号」ごとにグルーピングし、最新計測・直前計測・履歴（新しい順）をまとめる
-function getDisplayRows(key){
-  const arr = getEntries(key);
-  const groups = {};
+function getDisplayRows(key, sourceDb){
+  const arr = sourceDb
+    ? (Array.isArray(sourceDb.entries && sourceDb.entries[key]) ? sourceDb.entries[key] : [])
+    : getEntries(key);
+  // 番号に constructor / __proto__ などが入っても落ちないよう Map でまとめる
+  const groups = new Map();
   arr.forEach(e => {
-    if(!groups[e.no]) groups[e.no] = [];
-    groups[e.no].push(e);
+    if(!groups.has(e.no)) groups.set(e.no, []);
+    groups.get(e.no).push(e);
   });
-  return Object.keys(groups).map(no => {
-    const chronological = sortByDateThenIndex(groups[no], arr); // 古い→新しい
+  return Array.from(groups.keys()).map(no => {
+    const chronological = sortByDateThenIndex(groups.get(no), arr); // 古い→新しい
     const latest = chronological[chronological.length - 1];
     const previous = chronological.length > 1 ? chronological[chronological.length - 2] : undefined;
     return {
@@ -1638,14 +2017,16 @@ function renderHead(){
     th.dataset.short = SHORT_LABELS[col.key] || col.label;
     th.innerHTML = `<span class="th-text">${col.label}</span>` + (isSorted ? `<span class="arrow">${sort.dir==='desc'?'▼':'▲'}</span>` : '');
     th.addEventListener('click', () => {
-      const s = getSort(currentKey);
+      if(!db.sort[currentKey]) db.sort[currentKey] = {col:'rpm', dir:'desc'};
+      const s = db.sort[currentKey];
       if(s.col === col.key){
         s.dir = s.dir === 'desc' ? 'asc' : 'desc';
       }else{
         s.col = col.key;
         s.dir = 'desc';
       }
-      saveAll(db);
+      // 閲覧専用では並べ替えはこの画面の表示だけ（保存しない）
+      if(canEdit) saveAll(db);
       renderPanel();
     });
     theadRow.appendChild(th);
@@ -1710,7 +2091,7 @@ function renderSummary(avg, rowCount){
   const g = window.MotorGuide ? MotorGuide.guideStats(motors) : {};
   const items = [
     ['負荷L', g.rpmL, 0, 'rpm'], ['負荷H', g.rpmH, 0, 'rpm'], ['無負荷', g.rpmNl, 0, 'rpm'],
-    ['消費電力', g.w, 2, 'W'], ['落ち率(H÷L)', g.drop, 1, '%'],
+    ['消費電力', g.w, 2, 'W'], ['残存率(H÷L)', g.drop, 1, '%'],
     ['慣らしの伸び', g.growth, 1, '%', '初回→一番良かった回'], ['引退時の落ち', g.retireDrop, 1, '%', '一番良かった回→最後'],
   ];
   const cell = (st, d, k) => st ? fmt(st[k], d) : '—';
@@ -1740,18 +2121,18 @@ function renderRetiredList(retired){
   wrap.className = 'retired-list';
   if(!retired.length){ wrap.innerHTML = '<div class="summary-empty">この所有者の引退したモーターはありません</div>'; return wrap; }
   retired.slice().reverse().forEach(g => {
-    const peak = MotorGuide.peakOf(g.entries) || {};
+    const peak = (window.MotorGuide ? MotorGuide.peakOf(g.entries) : null) || {};
     const last = g.entries[g.entries.length - 1] || {};
     const item = document.createElement('div');
     item.className = 'retired-item';
     const own = retiredOwnerOf(g);
     item.innerHTML = `<div class="ri-text"><b>${escapeHtml(g.no)}</b>${escapeHtml(g.retiredAt || '')} 引退・計測${g.entries.length}回・`
-      + `最高 ${escapeHtml(fmt(peak.rpm, 0))} → 最後 ${escapeHtml(fmt(last.rpm, 0))} rpm${own ? '・' + escapeHtml(own) : ''}</div>`;
+      + `最高 ${fmt(peak.rpm, 0)} → 最後 ${fmt(last.rpm, 0)} rpm${own ? '・' + escapeHtml(own) : ''}</div>`;
     if(canEdit){
       const btn = document.createElement('button');
       btn.className = 'edit-btn';
       btn.textContent = '戻す';
-      btn.addEventListener('click', () => restoreMotor(currentKey, g));
+      btn.addEventListener('click', () => restoreMotor(currentKey, makeRetiredRef(currentKey, g)));
       item.appendChild(btn);
     }
     wrap.appendChild(item);
@@ -1763,7 +2144,11 @@ function renderRetiredList(retired){
 function retireMotor(key, no){
   const arr = getEntries(key);
   const list = arr.filter(e => e.no === no);
-  if(!list.length) return;
+  if(!list.length){
+    alert('このモーターは他の端末で削除または引退されています。一覧を更新します。');
+    renderPanel();
+    return;
+  }
   const entries = sortByDateThenIndex(list, arr);   // 古い→新しい
   if(editingEntry && list.includes(editingEntry)) exitEditMode();   // 引退させる計測を編集中なら編集をやめる
   db.entries[key] = arr.filter(e => e.no !== no);
@@ -1776,8 +2161,15 @@ function retireMotor(key, no){
   if(!(typeof editingEntry !== 'undefined' && editingEntry)) resetNoField();
 }
 
-// 引退を取り消して一覧に戻す(同じ番号が今いるときは戻さない)
-function restoreMotor(key, g){
+// 引退を取り消して一覧に戻す(同じ番号が今いるときは戻さない)。
+// 受け取るのは描画時点のオブジェクトではなく識別子で、今の db から探し直す
+function restoreMotor(key, ref){
+  const g = resolveRetiredRef(ref);
+  if(!g){
+    alert('この引退モーターは他の端末で変更されています。一覧を更新します。');
+    renderPanel();
+    return;
+  }
   if(getEntries(key).some(e => e.no === g.no)){
     alert(`${g.no} は今いるモーターに使われています。先にそちらの番号を変えるか引退させてください。`);
     return;
@@ -1881,7 +2273,7 @@ function renderRows(){
     const tdScore = document.createElement('td');
     tdScore.className = 'num';
     tagCell(tdScore, 'score');
-    tdScore.innerHTML = b ? `${b.score}<span class="delta">${b.rank}位</span>` : '—';
+    tdScore.innerHTML = b ? `${escapeHtml(b.score)}<span class="delta">${escapeHtml(b.rank)}位</span>` : '—';
     if(!b) tdScore.title = refOf(currentKey) ? '負荷L・H の計測だけ' : '計測(負荷L・H)が2本以上そろうと出ます';
     if(b) tdScore.title = `速さ ${Math.round(b.parts.speed*100)}・粘り ${Math.round(b.parts.drop*100)}・効率 ${Math.round(b.parts.eff*100)}・安定 ${Math.round(b.parts.stab*100)}`;
     tr.appendChild(tdScore);
@@ -1891,7 +2283,7 @@ function renderRows(){
     const tdNew = document.createElement('td');
     tdNew.className = 'num';
     tagCell(tdNew, 'newScore');
-    tdNew.innerHTML = nb ? `${nb.score}<span class="delta">${nb.rank}位</span>` : '—';
+    tdNew.innerHTML = nb ? `${escapeHtml(nb.score)}<span class="delta">${escapeHtml(nb.rank)}位</span>` : '—';
     tdNew.title = nb
       ? `新総合(試し) 負荷L ${Math.round(nb.parts.l*100)}・負荷H ${Math.round(nb.parts.h*100)}・電力 ${Math.round(nb.parts.power*100)}・安定 ${Math.round(nb.parts.stab*100)}`
       : '計測(負荷L・H)が2本以上そろうと出ます';
@@ -1942,9 +2334,10 @@ function renderRows(){
       const editBtn = document.createElement('button');
       editBtn.className = 'edit-btn';
       editBtn.textContent = '編集';
+      const editRef = makeEntryRef(currentKey, e);
       editBtn.addEventListener('click', (ev) => {
         ev.stopPropagation();
-        enterEditMode(e);
+        editEntryByRef(currentKey, editRef);
       });
       tdActions.appendChild(editBtn);
     }
@@ -1952,9 +2345,10 @@ function renderRows(){
     const speedBtn = document.createElement('button');
     speedBtn.className = 'speed-btn';
     speedBtn.textContent = '速度';
+    const speedRef = makeEntryRef(currentKey, e);
     speedBtn.addEventListener('click', (ev) => {
       ev.stopPropagation();
-      openSpeedModal(e);
+      openSpeedModal(resolveEntryRef(speedRef) || e);
     });
     tdActions.appendChild(speedBtn);
 
@@ -1962,15 +2356,10 @@ function renderRows(){
       const delBtn = document.createElement('button');
       delBtn.className = 'del-btn';
       delBtn.textContent = '削除';
+      const delRef = makeEntryRef(currentKey, e);
       delBtn.addEventListener('click', (ev) => {
         ev.stopPropagation();
-        if(!confirm(`${e.no}（${e.date || '日付なし'}）の計測を削除しますか？`)) return;
-        const arr = getEntries(currentKey);
-        const idx = arr.indexOf(e);
-        if(idx>-1){ arr.splice(idx,1); rememberDeleted(currentKey, e); }
-        saveAll(db);
-        renderPanel();
-        if(!(typeof editingEntry !== 'undefined' && editingEntry)) resetNoField();
+        deleteEntryWithConfirm(currentKey, delRef);
       });
       tdActions.appendChild(delBtn);
     }
@@ -2004,6 +2393,69 @@ function rememberDeleted(key, entry){
   db.deleted[key] = list.slice(-DELETED_KEEP);
 }
 
+/* ---------- 計測の識別子（同期で db が差し替わっても探し直せるように） ---------- */
+// 描画時点のオブジェクトを掴んだままにすると、スナップショット受信（自分の保存の
+// エコーを含む）で db が差し替わったあとの編集・削除が古いオブジェクトへ行って消える。
+// ボタンや編集中の対象は「中身の文字列＋同じ中身の中での順番」で覚え、使うときに探し直す。
+function makeEntryRef(key, entry){
+  const arr = getEntries(key);
+  const sig = stableStringify(entry);
+  const at = arr.indexOf(entry);
+  const occurrence = at < 0 ? 0
+    : arr.slice(0, at).filter(x => stableStringify(x) === sig).length;
+  return {key, sig, occurrence};
+}
+function resolveEntryRef(ref){
+  if(!ref) return null;
+  const matches = getEntries(ref.key).filter(x => stableStringify(x) === ref.sig);
+  if(!matches.length) return null;
+  return matches[Math.min(ref.occurrence, matches.length - 1)];
+}
+function makeRetiredRef(key, group){
+  const list = getRetired(key);
+  const sig = stableStringify(group);
+  const at = list.indexOf(group);
+  const occurrence = at < 0 ? 0
+    : list.slice(0, at).filter(x => stableStringify(x) === sig).length;
+  return {key, sig, occurrence};
+}
+function resolveRetiredRef(ref){
+  if(!ref) return null;
+  const matches = getRetired(ref.key).filter(x => stableStringify(x) === ref.sig);
+  if(!matches.length) return null;
+  return matches[Math.min(ref.occurrence, matches.length - 1)];
+}
+// 削除は今の db から探し直してから行う。見つからなければ無言で終わらせず知らせる
+function deleteEntryWithConfirm(key, ref){
+  const e = resolveEntryRef(ref);
+  if(!e){
+    alert('この計測は他の端末で削除または変更されています。一覧を更新します。');
+    renderPanel();
+    refreshHistoryModal();
+    return false;
+  }
+  if(!confirm(`${e.no}（${e.date || '日付なし'}）の計測を削除しますか？`)) return false;
+  const arr = getEntries(key);
+  const idx = arr.indexOf(e);
+  if(idx > -1){ arr.splice(idx, 1); rememberDeleted(key, e); }
+  if(editingEntry === e) exitEditMode();
+  saveAll(db);
+  renderPanel();
+  if(!editingEntry) resetNoField();
+  return true;
+}
+function editEntryByRef(key, ref){
+  const e = resolveEntryRef(ref);
+  if(!e){
+    alert('この計測は他の端末で削除または変更されています。一覧を更新します。');
+    renderPanel();
+    refreshHistoryModal();
+    return false;
+  }
+  enterEditMode(e, key);
+  return true;
+}
+
 /* ---------- 計測履歴モーダル ---------- */
 const modalBackdrop = document.getElementById('modal-backdrop');
 const modalTitle = document.getElementById('modal-title');
@@ -2011,13 +2463,26 @@ const modalThead = document.getElementById('modal-thead');
 const modalTbody = document.getElementById('modal-tbody');
 const modalCloseBtn = document.getElementById('modal-close-btn');
 
+let historyModalState = null;   // 開いている履歴（同期で db が差し替わったら描き直す）
 function openHistoryModal(no){
   const row = getDisplayRows(currentKey).find(r => r.no === no);
   if(!row) return;
+  historyModalState = {key: currentKey, no};
   modalTitle.textContent = `${no} の計測履歴（全${row.count}回）`;
   renderModalTable(no);
   renderRetireRow(no);
   modalBackdrop.style.display = 'flex';
+}
+// db が差し替わったあと、開いている履歴を新しい db の内容で描き直す（無くなっていたら閉じる）
+function refreshHistoryModal(){
+  if(!historyModalState) return;
+  const {key, no} = historyModalState;
+  if(key !== currentKey){ closeModal(); return; }
+  const row = getDisplayRows(key).find(r => r.no === no);
+  if(!row){ closeModal(); return; }
+  modalTitle.textContent = `${no} の計測履歴（全${row.count}回）`;
+  renderModalTable(no);
+  renderRetireRow(no);
 }
 
 const retireRowEl = document.getElementById('retire-row');
@@ -2045,6 +2510,7 @@ function renderRetireRow(no){
 }
 
 function closeModal(){
+  historyModalState = null;
   modalBackdrop.style.display = 'none';
 }
 
@@ -2061,7 +2527,7 @@ const rankingSpeedTbody = document.getElementById('ranking-speed-tbody');
 const rankingModalTitle = document.getElementById('ranking-modal-title');
 
 function openRankingModal(){
-  rankingModalTitle.textContent = `${motorLabel(currentKey)} 所有者別ランキング`;
+  rankingModalTitle.textContent = `${motorLabel(currentKey)} 所有者別ランキング（最新計測）`;
   renderRankingModal();
   rankingModalBackdrop.style.display = 'flex';
 }
@@ -2606,15 +3072,15 @@ function renderMotorDetail(row){
   const b = balanceMap(currentKey).get(row.no);
 
   let html = '<div class="md-grid">';
-  html += detailCard('総合', b ? String(b.score) : '—', '点',
-    b ? `<div class="md-sub">${b.rank}位 / ${b.total}台</div>`
+  html += detailCard('総合', b ? escapeHtml(b.score) : '—', '点',
+    b ? `<div class="md-sub">${escapeHtml(b.rank)}位 / ${escapeHtml(b.total)}台</div>`
       + `<div class="md-sub">速さ${Math.round(b.parts.speed*100)} 粘り${Math.round(b.parts.drop*100)}</div>`
       + `<div class="md-sub">効率${Math.round(b.parts.eff*100)} 安定${Math.round(b.parts.stab*100)}</div>`
       : !refOf(currentKey) ? '<div class="md-sub">計測が2本以上で採点</div>'
       : '<div class="md-sub">負荷L・H の計測のみ</div>');
   const nb = newScoreMap(currentKey).get(row.no);
-  html += detailCard('新総合(試し)', nb ? String(nb.score) : '—', '点',
-    nb ? `<div class="md-sub">${nb.rank}位 / ${nb.total}台</div>`
+  html += detailCard('新総合(試し)', nb ? escapeHtml(nb.score) : '—', '点',
+    nb ? `<div class="md-sub">${escapeHtml(nb.rank)}位 / ${escapeHtml(nb.total)}台</div>`
       + `<div class="md-sub">負荷L${Math.round(nb.parts.l*100)} 負荷H${Math.round(nb.parts.h*100)}</div>`
       + `<div class="md-sub">電力${Math.round(nb.parts.power*100)} 安定${Math.round(nb.parts.stab*100)}</div>`
       : '<div class="md-sub">計測が2本以上で採点</div>');
@@ -2639,7 +3105,7 @@ function renderMotorDetail(row){
     html += detailCard('負荷H 回転数', fmt(e.rpmH, 0), 'rpm',
       rankHtml(rankOf(rpmH, all.map(x => num(x.rpmH))))
       + `<div class="md-sub">電力 ${e.wH ? fmt(e.wH, 2) + 'W' : '—'}</div>`);
-    html += detailCard('落ち率 (H÷L)', lhDrop === null ? '—' : lhDrop.toFixed(1), '%',
+    html += detailCard('残存率 (H÷L)', lhDrop === null ? '—' : lhDrop.toFixed(1), '%',
       rankHtml(rankOf(lhDrop, all.map(x => (num(x.rpmL) && num(x.rpmH)) ? num(x.rpmH) / num(x.rpmL) * 100 : null))));
   }
   html += detailCard('無負荷回転数', fmt(e.rpmNl, 0), 'rpm', rankHtml(rankOf(rpmNl, all.map(x => num(x.rpmNl)))));
@@ -2728,15 +3194,16 @@ function renderModalTable(no){
     const speedBtn = document.createElement('button');
     speedBtn.className = 'speed-btn';
     speedBtn.textContent = '速度';
-    speedBtn.addEventListener('click', () => openSpeedModal(e));
+    const speedRef = makeEntryRef(currentKey, e);
+    speedBtn.addEventListener('click', () => openSpeedModal(resolveEntryRef(speedRef) || e));
 
     if(canEdit){
       const editBtn = document.createElement('button');
       editBtn.className = 'edit-btn';
       editBtn.textContent = '編集';
+      const editRef = makeEntryRef(currentKey, e);
       editBtn.addEventListener('click', () => {
-        closeModal();
-        enterEditMode(e);
+        if(editEntryByRef(currentKey, editRef)) closeModal();
       });
       tdActions.appendChild(editBtn);
     }
@@ -2748,19 +3215,15 @@ function renderModalTable(no){
       const delBtn = document.createElement('button');
       delBtn.className = 'del-btn';
       delBtn.textContent = '削除';
+      const delRef = makeEntryRef(currentKey, e);
       delBtn.addEventListener('click', () => {
-        if(!confirm(`${e.no}（${e.date || '日付なし'}）の計測を削除しますか？`)) return;
-        const arr = getEntries(currentKey);
-        const idx2 = arr.indexOf(e);
-        if(idx2>-1){ arr.splice(idx2,1); rememberDeleted(currentKey, e); }
-        saveAll(db);
-        renderPanel();
-        if(!(typeof editingEntry !== 'undefined' && editingEntry)) resetNoField();
+        if(!deleteEntryWithConfirm(currentKey, delRef)) return;
         const stillExists = getEntries(currentKey).some(x => x.no === no);
         if(stillExists){
           const updatedRow = getDisplayRows(currentKey).find(r => r.no === no);
           modalTitle.textContent = `${no} の計測履歴（全${updatedRow.count}回）`;
           renderModalTable(no);
+          renderRetireRow(no);
         }else{
           closeModal();
         }
@@ -2775,7 +3238,8 @@ function renderModalTable(no){
 
 function fmt(val, decimals){
   const n = parseFloat(val);
-  if(isNaN(n)) return (val === undefined || val === null || val === '') ? '—' : val;
+  // 数値でない文字列はそのまま innerHTML に入る場所があるため、必ずエスケープする
+  if(isNaN(n)) return (val === undefined || val === null || val === '') ? '—' : escapeHtml(val);
   return n.toLocaleString('ja-JP', {minimumFractionDigits:decimals, maximumFractionDigits:decimals});
 }
 
@@ -2800,7 +3264,8 @@ fDate.value = todayStr();
 function nextNoFor(key){
   const entries = getEntries(key);
   const used = new Set();
-  entries.forEach(e => {
+  // 引退した番号を自動で再利用すると引退分を戻せなくなるので、採番でも避ける
+  entries.concat(getRetired(key)).forEach(e => {
     const m = String(e.no || '').match(/(\d+)$/);
     if(m){
       const n = parseInt(m[1], 10);
@@ -2817,7 +3282,7 @@ function resetNoField(){
 resetNoField();
 
 const errorBox = document.getElementById('form-error');
-const allFields = [fNo, fRpm, fRpmNl, fW];
+const allFields = [fNo, fRpm, fRpmNl, fW, fDate];
 
 function clearFieldErrors(){
   allFields.forEach(f => f.style.borderColor = '');
@@ -2825,11 +3290,16 @@ function clearFieldErrors(){
   errorBox.textContent = '';
 }
 
-// 編集中のエントリ（nullなら新規追加モード）
+// 編集中のエントリ（nullなら新規追加モード）。同期で db が差し替わっても
+// editingRef から探し直せるようにする
 let editingEntry = null;
+let editingRef = null;
+let editingKey = null;
 
-function enterEditMode(entry){
+function enterEditMode(entry, key){
   editingEntry = entry;
+  editingKey = key || currentKey;
+  editingRef = makeEntryRef(editingKey, entry);
   fNo.value = entry.no;
   fRpm.value = entry.rpm ?? '';
   fRpmNl.value = entry.rpmNl ?? '';
@@ -2848,6 +3318,8 @@ function enterEditMode(entry){
 
 function exitEditMode(){
   editingEntry = null;
+  editingRef = null;
+  editingKey = null;
   addBtn.textContent = '＋ 追加';
   cancelEditBtn.style.display = 'none';
   fRpm.value=''; fRpmNl.value=''; fW.value=''; fOwner.value='';
@@ -2858,7 +3330,29 @@ function exitEditMode(){
 
 cancelEditBtn.addEventListener('click', exitEditMode);
 
+// db が差し替わったあと、編集中の計測を新しい db から探し直す。
+// 見つからなければ入力欄は残したまま知らせる（新規追加として黙って保存しない）
+function reResolveEditingEntry(){
+  if(!editingRef) return;
+  const found = resolveEntryRef(editingRef);
+  if(found){
+    editingEntry = found;
+    return;
+  }
+  editingEntry = null;
+  errorBox.textContent = '編集中の計測が他の端末で削除または変更されました。内容を確認して、キャンセルするか新規追加として入れ直してください。';
+  errorBox.style.display = 'block';
+}
+
+function showFormError(message, fields){
+  (fields || []).forEach(f => f.style.borderColor = 'var(--danger)');
+  errorBox.textContent = message;
+  errorBox.style.display = 'block';
+  if(fields && fields.length) fields[0].focus();
+}
+
 function addOrUpdateEntry(){
+  if(!canEdit) return;
   clearFieldErrors();
 
   const entry = {
@@ -2877,20 +3371,67 @@ function addOrUpdateEntry(){
   if(entry.w==='') missing.push(fW);
 
   if(missing.length){
-    missing.forEach(f => f.style.borderColor = 'var(--danger)');
-    errorBox.textContent = '未入力の項目があります。赤枠の欄を入力してください。';
-    errorBox.style.display = 'block';
-    missing[0].focus();
+    showFormError('未入力の項目があります。赤枠の欄を入力してください。', missing);
     return;
   }
 
-  if(editingEntry){
-    editingEntry.no = entry.no;
-    editingEntry.rpm = entry.rpm;
-    editingEntry.rpmNl = entry.rpmNl;
-    editingEntry.w = entry.w;
-    editingEntry.date = entry.date;
-    editingEntry.owner = entry.owner;
+  // 負の値・0・数値でないものは計測値として受け付けない
+  const numericFields = [
+    [fRpm, entry.rpm, '負荷時回転数'],
+    [fRpmNl, entry.rpmNl, '無負荷回転数'],
+    [fW, entry.w, '消費電力']
+  ];
+  for(const [field, value, label] of numericFields){
+    const n = parseFloat(value);
+    if(!isFinite(n) || n <= 0){
+      showFormError(label + 'は0より大きい数値を入力してください。', [field]);
+      return;
+    }
+  }
+  // 未来の日付は入力ミスの可能性が高いので弾く
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(entry.date) || entry.date > todayStr()){
+    showFormError('計測日は今日までの日付を入力してください。', [fDate]);
+    return;
+  }
+
+  // 引退したモーターと同じ番号を使うと、その番号を使っている間は引退分を戻せない
+  const editingTarget = editingRef ? resolveEntryRef(editingRef) : null;
+  const reusesRetiredNo = getRetired(currentKey).some(g => g.no === entry.no)
+    && !(editingTarget && editingTarget.no === entry.no);
+  if(reusesRetiredNo && !confirm(
+    entry.no + ' は引退したモーターの番号です。\n'
+    + 'この番号を使うと、使っている間は引退した ' + entry.no + ' を一覧に戻せなくなります。続けますか？')){
+    return;
+  }
+
+  if(editingRef){
+    const target = editingTarget;
+    if(!target){
+      showFormError('編集中の計測が他の端末で削除または変更されています。キャンセルしてから入れ直してください。', []);
+      return;
+    }
+    const old = Object.assign({}, target);
+    target.no = entry.no;
+    target.rpm = entry.rpm;
+    target.rpmNl = entry.rpmNl;
+    target.w = entry.w;
+    target.date = entry.date;
+    target.owner = entry.owner;
+    // 手で直した値と、本体計測の負荷L・H／電力の内訳が食い違ったまま残らないようにする。
+    // 直した項目の内訳は無効化する（作り直した数値を計測値として残さない）
+    const rpmChanged = String(old.rpm ?? '') !== entry.rpm;
+    const wChanged = String(old.w ?? '') !== entry.w;
+    if(rpmChanged) ['rpmL', 'rpmH', 'cvL', 'cvH'].forEach(k => delete target[k]);
+    if(wChanged) ['wL', 'wH', 'vL', 'vH', 'iL', 'iH'].forEach(k => delete target[k]);
+    if(rpmChanged || wChanged) delete target.ver;
+    // 本体側の記録を消す印は古い識別子で残し、新しい識別子の印は外す
+    // （そうしないと直す前の計測が本体から戻ってきたり、直した計測が消えたりする）
+    const oldSig = deletedSigOf(old);
+    const newSig = deletedSigOf(target);
+    if(oldSig && oldSig !== newSig) rememberDeleted(editingKey, old);
+    if(newSig && db.deleted && Array.isArray(db.deleted[editingKey])){
+      db.deleted[editingKey] = db.deleted[editingKey].filter(x => x !== newSig);
+    }
     rememberOwner(entry.owner);
     saveAll(db);
     renderPanel();
@@ -2914,6 +3455,7 @@ addBtn.addEventListener('click', addOrUpdateEntry);
 // Enterキーでも追加／更新できるようにする（各入力欄で）
 [fNo, fRpm, fRpmNl, fW, fDate, fOwner].forEach(f => {
   f.addEventListener('keydown', (ev) => {
+    if(ev.isComposing || ev.keyCode === 229) return;   // IME変換確定のEnterで誤送信しない
     if(ev.key === 'Enter'){
       ev.preventDefault();
       addOrUpdateEntry();
@@ -2923,6 +3465,16 @@ addBtn.addEventListener('click', addOrUpdateEntry);
 
 /* ---------- 初期描画 ---------- */
 renderPanel();
+
+// Escapeで開いているモーダル（無ければ種別プルダウン）を閉じる
+document.addEventListener('keydown', (ev) => {
+  if(ev.key !== 'Escape' || ev.isComposing) return;
+  if(speedModalBackdrop.style.display === 'flex') closeSpeedModal();
+  else if(shareModalBackdrop.style.display === 'flex') closeShareModal();
+  else if(rankingModalBackdrop.style.display === 'flex') closeRankingModal();
+  else if(modalBackdrop.style.display === 'flex') closeModal();
+  else closeMotorDropdown();
+});
 
 /* ---------- ログインゲート ---------- */
 // race_manager 登録者（運営者 allowed_users、または本人登録済みレーサー racer_emails）
@@ -2967,28 +3519,47 @@ async function checkRegistration(email){
   return { registered: false, isMaster: false };
 }
 
-function unlockApp(user, master){
-  canEdit = master;
-  authOverlay.style.display = 'none';
-  bodyEl.classList.remove('app-hidden');
+// 編集可否に合わせて入力欄とマスター専用ボタンを出し入れする（再ログインでも戻るよう両方向）
+function applyEditPermissionUI(){
   const entryForm = document.getElementById('entry-form');
-  const formError = document.getElementById('form-error');
-  if(!canEdit){
-    entryForm.classList.add('readonly-mode');
-    formError.style.display = 'none';
-  }
+  entryForm.classList.toggle('readonly-mode', !canEdit);
+  if(!canEdit) document.getElementById('form-error').style.display = 'none';
   // SNS投稿用の作成はマスターのみ（race_managerの製作者本人）に限定する。
   shareOpenBtn.style.display = canEdit ? '' : 'none';
   deviceKeyBtn.style.display = canEdit ? '' : 'none';
   document.getElementById('battery-lab-link').style.display = canEdit ? '' : 'none';   // バッテリーラボはマスターだけ
   document.getElementById('combo-lab-link').style.display = canEdit ? '' : 'none';     // 組み合わせラボもマスターだけ
+}
+
+function unlockApp(user, master){
+  const wasMaster = isMaster;
+  isMaster = master;
+  if(master && !wasMaster){
+    // 閲覧専用の間に変えた並べ替え（表示だけのもの）を、保存対象に持ち込まない
+    db.sort = cloneJson(cloudBase.sort || {});
+  }
+  refreshEditPermission();
+  authOverlay.style.display = 'none';
+  bodyEl.classList.remove('app-hidden');
+  applyEditPermissionUI();
   attachCloudSync();
   renderPanel();
 }
 
 if(cloudEnabled){
+  let authSeq = 0;   // 非同期の登録確認が古いログインの結果で上書きしないようにする
   auth.onAuthStateChanged(async (user) => {
+    const seq = ++authSeq;
     if(!user){
+      detachCloudSync();   // ログアウトで購読を止める（再ログイン時の二重登録防止）
+      isMaster = false;
+      refreshEditPermission();
+      if(editingRef) exitEditMode();
+      closeModal();
+      closeRankingModal();
+      closeShareModal();
+      closeSpeedModal();
+      applyEditPermissionUI();
       authSignInBtn.disabled = false;
       authOverlay.style.display = 'flex';
       bodyEl.classList.add('app-hidden');
@@ -3001,6 +3572,9 @@ if(cloudEnabled){
     }
     try{
       const result = await checkRegistration(user.email);
+      // 確認中にログアウト／別アカウントへ切り替わっていたら、この結果は捨てる
+      if(seq !== authSeq) return;
+      if(!auth.currentUser || auth.currentUser.email !== user.email) return;
       if(!result.registered){
         showAuthError(user.email + ' はrace_managerに登録されていません');
         await auth.signOut();
@@ -3008,6 +3582,7 @@ if(cloudEnabled){
       }
       unlockApp(user, result.isMaster);
     }catch(e){
+      if(seq !== authSeq) return;
       console.warn('登録確認に失敗しました', e);
       showAuthError('登録確認に失敗しました。時間をおいて再度お試しください。');
       authSignInBtn.disabled = false;
