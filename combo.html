@@ -126,6 +126,8 @@
 </main>
 
 <script src="battery.js"></script>
+<script src="battery_feat.js"></script>
+<script src="battery_devcurve.js"></script>
 <script src="combo_math.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.13.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.13.2/firebase-firestore-compat.js"></script>
@@ -142,7 +144,7 @@ const firebaseConfig = {
 };
 // ?demo=1(このパソコンで開いたときだけ): ログインせず見本のデータで表示する
 const DEMO = new URLSearchParams(location.search).get('demo') === '1' && ['localhost', '127.0.0.1'].includes(location.hostname);
-const BL = window.BatteryLab, CM = window.ComboMath;
+const BL = window.BatteryLab, CM = window.ComboMath, FT = window.BatteryFeat, DC = window.BatteryDevCurve;
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = (v, d = 0) => (typeof v === 'number' && Number.isFinite(v) ? v.toFixed(d) : '—');
@@ -159,28 +161,31 @@ const PREF_KEY = 'kaede_combo_lab_v1';
 let pref = { type: '', no: '', tire: 23.5, rx: 0, mode: 'both' };
 try { pref = { ...pref, ...JSON.parse(localStorage.getItem(PREF_KEY) || '{}') }; } catch { /* 読めなければ初期値 */ }
 const savePref = () => { try { localStorage.setItem(PREF_KEY, JSON.stringify(pref)); } catch { /* 保存できなくても動く */ } };
+// モーター・電池・指標が全部届くまでは、保存した機種・番号の選択を先頭に戻さない
+// (電池がモーターより先に届くと、届いていない機種が「無い」ことになって選択が消えるため)。
+// 全部届いてから選択を復元し、無ければそのときに先頭へ寄せる
+let dataReady = false;
+let selType = '', selNo = '';   // 今表示している選択(pref は全部届くまで書き換えない)
 
 /* ---------- モーター: 機種ごとに、番号ごとの一番新しい ver 2 の計測 ---------- */
-function motorsOf(key) {
-  const arr = Array.isArray(motorDb.entries[key]) ? motorDb.entries[key] : [];
-  const by = new Map();
-  arr.forEach((e, idx) => {
-    if (!e || !e.no) return;
-    const cur = by.get(e.no);
-    const later = !cur || (e.date || '') > (cur.e.date || '') || ((e.date || '') === (cur.e.date || '') && idx > cur.idx);
-    if (later) by.set(e.no, { e, idx });
-  });
-  return [...by.values()].map(({ e }) => ({ no: e.no, e, fit: CM.motorFit(e) })).sort((a, b) => a.no.localeCompare(b.no));
-}
+// 後日に手入力(ver なし)を足しても、過去の ver 2 計測があればそれで選べる(combo_math.js の pickMotors)
+const motorsOf = (key) => CM.pickMotors(motorDb.entries[key]);
 const typeLabel = (key) => { const [ax, name] = key.split('__'); return `${name}(${AXIS_LABEL[ax] || ax})`; };
 
 function renderPick() {
   const keys = Object.keys(motorDb.entries).filter((k) => motorsOf(k).some((m) => m.fit));
-  if (!keys.includes(pref.type)) pref.type = keys[0] || '';
-  $('p-type').innerHTML = keys.length ? keys.map((k) => `<option value="${esc(k)}"${k === pref.type ? ' selected' : ''}>${esc(typeLabel(k))}</option>`).join('') : '<option>詳しい計測のあるモーターなし</option>';
-  const ms = pref.type ? motorsOf(pref.type) : [];
-  if (!ms.some((m) => m.fit && m.no === pref.no)) pref.no = (ms.find((m) => m.fit) || {}).no || '';
-  $('p-no').innerHTML = ms.map((m) => `<option value="${esc(m.no)}"${m.no === pref.no ? ' selected' : ''}${m.fit ? '' : ' disabled'}>${esc(m.no)}${m.fit ? '' : '(詳しい計測なし)'}</option>`).join('');
+  selType = keys.includes(pref.type) ? pref.type : (dataReady ? keys[0] || '' : pref.type);
+  if (dataReady) pref.type = selType;
+  const typeOpts = keys.map((k) => `<option value="${esc(k)}"${k === selType ? ' selected' : ''}>${esc(typeLabel(k))}</option>`);
+  if (selType && !keys.includes(selType)) typeOpts.unshift(`<option value="${esc(selType)}" selected>${esc(typeLabel(selType))}</option>`);
+  $('p-type').innerHTML = typeOpts.length ? typeOpts.join('') : '<option>詳しい計測のあるモーターなし</option>';
+  const ms = selType ? motorsOf(selType) : [];
+  selNo = ms.some((m) => m.fit && m.no === pref.no) ? pref.no
+    : (dataReady ? (ms.find((m) => m.fit) || {}).no || '' : pref.no);
+  if (dataReady) pref.no = selNo;
+  const noOpts = ms.map((m) => `<option value="${esc(m.no)}"${m.no === selNo ? ' selected' : ''}${m.fit ? '' : ' disabled'}>${esc(m.no)}${m.fit ? '' : '(詳しい計測なし)'}</option>`);
+  if (selNo && !ms.some((m) => m.no === selNo)) noOpts.unshift(`<option value="${esc(selNo)}" selected>${esc(selNo)}</option>`);
+  $('p-no').innerHTML = noOpts.join('');
   $('p-tire').value = pref.tire;
   $('p-rx').value = pref.rx;
   document.querySelectorAll('#p-mode button').forEach((b) => b.classList.toggle('on', b.dataset.mode === pref.mode));
@@ -198,7 +203,7 @@ const pairName = (p) => `No.${p.a} + No.${p.b}`;
 function marks(p) {
   const t = [];
   if (p.type) t.push(`<span class="tag ${p.type}">${TYPE_TEXT[p.type]}</span>`);
-  if (!p.deep) t.push('<span class="tag shallow" title="本体の深い記録(休ませた電圧・内部抵抗のすぐの分/遅れの分)がまだ無い電池が入っています。抵抗だけで予想しています">抵抗だけ</span>');
+  if (!p.deep) t.push(`<span class="tag shallow" title="本体の深い記録(休ませた電圧・内部抵抗のすぐの分/遅れの分)がまだ無い電池が入っています。${p.assumed ? '電圧とすぐの分の割合は、深い記録のある電池の真ん中の値を仮置きしています' : '抵抗だけで予想しています'}">抵抗だけ</span>`);
   if (!p.full) t.push('<span class="tag warn" title="最新の満充電がピークで止まっていない電池が入っています">入りきり?</span>');
   if (p.bigDiff) t.push(`<span class="tag warn" title="2本の 25℃の値の差が ${CM.DIFF_BIG}mΩ 以上">差が大きい</span>`);
   if (p.odd) t.push('<span class="tag warn" title="予想が計測の負荷時回転数から 30% 以上ずれています(式の外)">?</span>');
@@ -213,7 +218,7 @@ const PAIR_HEAD = '<thead><tr><th>ペア</th><th>出だし rpm</th><th>続けて
 
 function render() {
   renderPick();
-  const m = pref.type ? motorsOf(pref.type).find((x) => x.no === pref.no) : null;
+  const m = selType ? motorsOf(selType).find((x) => x.no === selNo) : null;
   if (!m || !m.fit) {
     $('motor-card').innerHTML = '<div class="empty">負荷L 2.3V・負荷L・負荷H・無負荷 の 4点を測ったモーター(本体の計測 ver 2)があると選べます。</div>';
     $('top').innerHTML = $('gears').innerHTML = $('all').innerHTML = ''; $('top-note').textContent = '';
@@ -239,9 +244,11 @@ function render() {
   const nDeep = cells.filter((c) => c.deep).length;
   $('top-note').textContent = `${MODE_LABEL[mode]}の回転数が高い順に、電池がかぶらないように 3組取りました(候補 ${pairs.length} 組)。` +
     '出だし = 休ませてすぐの電圧と内部抵抗のすぐの分、続けて = 休ませて 2分の電圧と内部抵抗の全部(すぐ + 遅れ)で予想した負荷時回転数です。' +
-    `本体の深い記録のある電池は ${cells.length} 本中 ${nDeep} 本。深い記録のない電池は 1本 ${CM.V_CELL_DEF}mV・25℃の値で予想するので、出だし = 続けてになり「抵抗だけ」の印が付きます。` +
+    `本体の深い記録のある電池は ${cells.length} 本中 ${nDeep} 本(一番新しい満充電の回の記録だけを使います)。` +
+    (nDeep ? '深い記録のない電池は、深い記録のある電池の真ん中の休止電圧と「すぐの分の割合」を仮置きして 25℃の値で予想します(条件をそろえるため。「抵抗だけ」の印)。'
+      : `深い記録のない電池は 1本 ${CM.V_CELL_DEF}mV・25℃の値で予想するので、出だし = 続けてになり「抵抗だけ」の印が付きます。`) +
     `型は深い記録のあるペアが 3組以上のとき、出だしと続けての順位の差(${CM.TYPE_GAP} 以上)で出します(仮の決め方)。`;
-  const gears = GEARS[pref.type.split('__')[0]] || GEARS.single;
+  const gears = GEARS[selType.split('__')[0]] || GEARS.single;
   const tire = Number(pref.tire) || 23.5;
   let g = `<div class="tbl-wrap"><table><thead><tr><th>ギヤ比</th>${top.map((p, i) => `<th>${i + 1}. ${pairName(p)}</th>`).join('')}</tr></thead><tbody>`;
   for (const r of gears) g += `<tr><td class="num">${r}:1</td>${top.map((p) => `<td class="num">${fmt(CM.kmh(p[mode], r, tire), 1)} km/h</td>`).join('')}</tr>`;
@@ -283,8 +290,72 @@ function demoData() {
   // 深い記録: 3・4 は抵抗が高めでも電圧が高い(パンチ)、1・2 は抵抗が低いが遅れの分がある、5・6 は中くらい
   const dev = { 1: [1425, 12, 26, 14], 2: [1428, 12, 27, 13], 3: [1470, 35, 36, 12], 4: [1468, 34, 37, 13], 5: [1440, 8, 33, 4], 6: [1438, 9, 31, 5] };
   const items = {};
-  for (const r of recs) if (dev[r.no]) { const [v0, d120, fast, slow] = dev[r.no]; items[CM.dtKey(r.dt)] = { src: 'dev', cv: 1, rest0Mv: v0, restDrop120Mv: d120, irFastMohm: fast, irSlowMohm: slow }; }
+  for (const r of recs) if (dev[r.no]) { const [v0, d120, fast, slow] = dev[r.no]; items[CM.dtKey(r.dt)] = { src: 'dev', ver: FT.FEAT_VER, cv: CM.DEV_CV, rest0Mv: v0, restDrop120Mv: d120, irFastMohm: fast, irSlowMohm: slow }; }
   feat = { items };
+}
+
+/* ---------- 届いた充電の形の指標(pending) ---------- */
+// スマホが本体の SD から送った形は、まず指標が {pending:true} になる。バッテリーラボを
+// 開かなくても反映されるよう、ここでも形を読んで指標を計算して置く(battery.html の
+// computePending と同じ。式や形の版が合わないものは計算しない・使わない)
+const featOfCurve = (curve, why) => (curve && curve.src === 'dev' ? { ...FT.features(curve, why), ...DC.devFeatures(curve) } : FT.features(curve, why));
+let featRef = null;
+async function getCurve(key) {
+  if (DEMO) return null;
+  const snap = await firebase.firestore().collection('kaedeBatteryLab').doc('curve_' + key).get();
+  const c = snap.exists ? JSON.parse(snap.get('payload') || 'null') : null;
+  return c && Array.isArray(c.lines) ? DC.fromLines(c) : c;   // 本体の形はファイルの行のまま置いてある
+}
+async function updateFeat(fn, okText) {
+  if (DEMO) { fn(feat); render(); if (okText) setStatus(okText + '(見本)', 'ok'); return true; }
+  if (!featRef) return false;
+  try {
+    await firebase.firestore().runTransaction(async (tx) => {
+      const snap = await tx.get(featRef);
+      const p = snap.exists ? JSON.parse(snap.get('payload') || '{}') : {};
+      if (!p.items || typeof p.items !== 'object') p.items = {};
+      fn(p);
+      tx.set(featRef, { payload: JSON.stringify(p), updatedAt: Date.now() });
+    });
+    if (okText) setStatus(okText, 'ok');
+    return true;
+  } catch (e) {
+    console.warn('指標を保存できませんでした', e);
+    setStatus('指標を保存できませんでした', 'error');
+    return false;
+  }
+}
+let pendingBusy = false;
+async function computePending() {
+  if (pendingBusy) return;
+  const keys = Object.keys(feat.items).filter((k) => feat.items[k] && feat.items[k].pending);
+  if (!keys.length) return;
+  pendingBusy = true;
+  try {
+    const byKey = new Map(batt.recs.map((r) => [CM.dtKey(r.dt), r]));
+    const out = {};
+    for (const k of keys) {
+      const item = feat.items[k], r = byKey.get(k);
+      if (!r) continue;   // 記録がまだ読めていない(読めたらもう一度呼ばれる)
+      const src = item.src || 'dev';
+      if (src === 'dev' && item.cv !== CM.DEV_CV) continue;   // 知らない版の形は今の式で計算しない
+      if (src === 'sd' && item.cv !== 0) continue;
+      if (src !== 'dev' && src !== 'sd') continue;
+      const curve = await getCurve(k);
+      if (!curve || (curve.src || src) !== src) continue;
+      if (src === 'dev' && curve.cv !== CM.DEV_CV) continue;
+      if (src === 'sd' && Number.isInteger(curve.cv) && curve.cv !== 0) continue;
+      out[k] = { ...featOfCurve(curve, r.why), src, cv: src === 'dev' ? CM.DEV_CV : 0 };
+    }
+    if (Object.keys(out).length) {
+      await updateFeat((p) => { for (const [k, v] of Object.entries(out)) if (p.items[k] && p.items[k].pending) p.items[k] = v; },
+        `本体から届いた充電の形 ${Object.keys(out).length} 件の指標を計算しました`);
+    }
+  } catch (e) {
+    console.warn('届いた充電の形の指標を計算できませんでした', e);
+  } finally {
+    pendingBusy = false;
+  }
 }
 
 /* ---------- ログイン(マスターだけ) ---------- */
@@ -293,7 +364,8 @@ function showAuthError(t) { const el = $('auth-error'); el.textContent = t; el.s
 const parsePayload = (snap) => { try { return snap.exists ? JSON.parse(snap.get('payload') || '{}') : {}; } catch { return {}; } };
 
 if (DEMO) {
-  demoData(); unlock(); render(); setStatus('見本のデータ(このパソコンだけ)', 'ok');
+  demoData(); dataReady = true; unlock(); render(); setStatus('見本のデータ(このパソコンだけ)', 'ok');
+  computePending();
 } else {
   firebase.initializeApp(firebaseConfig);
   const auth = firebase.auth(), fs = firebase.firestore();
@@ -306,35 +378,53 @@ if (DEMO) {
     });
   });
   let unsubs = [];
+  let authSeq = 0;   // 確認の途中でログイン状態が変わったら、古い確認の結果で開かない・購読しない
   auth.onAuthStateChanged(async (user) => {
+    const seq = ++authSeq;
     unsubs.forEach((u) => u()); unsubs = [];
+    featRef = null;
+    dataReady = false;
     if (!user) { $('auth-signin-btn').disabled = false; $('auth-overlay').style.display = 'flex'; document.body.classList.add('app-hidden'); return; }
     try {
       const snap = await fs.collection('allowed_users').doc(user.email || '-').get();
+      if (seq !== authSeq) return;
       if (!snap.exists || snap.data().isMaster !== true) {
         showAuthError(`${user.email} では見られません(マスターだけ)`);
         await auth.signOut();
         return;
       }
     } catch (e) {
+      if (seq !== authSeq) return;
       showAuthError('確認に失敗しました。時間をおいてもう一度試してください。');
       $('auth-signin-btn').disabled = false;
       return;
     }
+    if (seq !== authSeq) return;
     unlock();
+    featRef = fs.collection('kaedeBatteryLab').doc('feat');
     const loaded = new Set();
-    const done = (k) => { loaded.add(k); render(); if (loaded.size === 3) setStatus(`同期済み(電池の記録 ${batt.recs.length} 件)`, 'ok'); };
+    const done = (k) => {
+      loaded.add(k);
+      if (loaded.size === 3) dataReady = true;   // 全部届いてから選択を復元する
+      render();
+      if (loaded.size === 3) setStatus(`同期済み(電池の記録 ${batt.recs.length} 件)`, 'ok');
+    };
     const fail = (e) => { console.warn(e); setStatus('読み込めませんでした', 'error'); };
     unsubs.push(fs.collection('kaedeMotorLab').doc('main').onSnapshot((s) => {
+      if (seq !== authSeq) return;
       const p = parsePayload(s); motorDb = { entries: p.entries && typeof p.entries === 'object' ? p.entries : {} }; done('m');
     }, fail));
     unsubs.push(fs.collection('kaedeBatteryLab').doc('main').onSnapshot((s) => {
+      if (seq !== authSeq) return;
       const p = parsePayload(s);
       batt = { recs: Array.isArray(p.recs) ? p.recs.filter((r) => r && Number.isInteger(r.no) && typeof r.dt === 'string') : [], memos: p.memos && typeof p.memos === 'object' ? p.memos : {} };
       done('b');
+      computePending();
     }, fail));
-    unsubs.push(fs.collection('kaedeBatteryLab').doc('feat').onSnapshot((s) => {
+    unsubs.push(featRef.onSnapshot((s) => {
+      if (seq !== authSeq) return;
       const p = parsePayload(s); feat = { items: p.items && typeof p.items === 'object' ? p.items : {} }; done('f');
+      computePending();
     }, (e) => { console.warn('指標を読み込めませんでした', e); done('f'); }));
   });
 }

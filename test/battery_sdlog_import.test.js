@@ -88,3 +88,41 @@ test('名前の読み取り', () => {
   assert.equal(nameDt('cycle_1.csv'), null);
   assert.equal(dtKey('2026-11-29 14:03:12'), '20261129140312');
 });
+
+test('parseLog: 充電の電流が小さいとき、充電中の行を内部抵抗の所と間違えない', () => {
+  // 1A で充電して内部抵抗の所がないログ: 最後の充電を切り落とさない
+  const log1 = parseLog(cellLog({ irTail: false }).replace(/,2\.000,/g, ',1.000,'), 'a.csv');
+  assert.equal(log1.irFrom, log1.rows.length);
+  // 0.5A で充電して内部抵抗の所(2A/0.5A)があるログ: 段の始まりを見分ける
+  const lines = cellLog().split('\n');
+  for (let k = 1; k <= 600 - 21; k++) lines[k] = lines[k].replace(',2.000,', ',0.500,');
+  const log2 = parseLog(lines.join('\n'), 'a.csv');
+  assert.equal(log2.irFrom, 600 - 21);
+  // 1A で充電して内部抵抗の所があるログも見分ける
+  const lines3 = cellLog().split('\n');
+  for (let k = 1; k <= 600 - 21; k++) lines3[k] = lines3[k].replace(',2.000,', ',1.000,');
+  assert.equal(parseLog(lines3.join('\n'), 'a.csv').irFrom, 600 - 21);
+  // 充電の途中で電流が 1行だけ落ちても段とみなさない
+  const lines4 = cellLog({ irTail: false }).split('\n');
+  lines4[590] = lines4[590].replace(',2.000,', ',0.500,');
+  const log4 = parseLog(lines4.join('\n'), 'a.csv');
+  assert.equal(log4.irFrom, log4.rows.length);
+});
+
+test('matchLog: 深夜0時を跨いでも結びつける', () => {
+  // ログの終わり 23:59:50、記録は翌日 00:00:30(40秒差)
+  const log = { endDt: '2026-11-29 23:59:50', endMah: 330, file: '/kaede/20261129_235000.csv' };
+  const rec = { no: 6, dt: '2026-11-30 00:00:30', mah: 331 };
+  assert.equal(matchLog(log, [rec]).status, 'match');
+  // 逆向き(記録が前日・ログの終わりが翌日)も
+  const log2 = { endDt: '2026-11-30 00:00:20', endMah: 330, file: 'a.csv' };
+  assert.equal(matchLog(log2, [{ no: 6, dt: '2026-11-29 23:59:50', mah: 330 }]).status, 'match');
+  // 別の日の同じ時刻は 90秒条件で外れる
+  assert.equal(matchLog(log, [{ no: 6, dt: '2026-11-28 23:59:50', mah: 330 }]).status, 'none');
+});
+
+test('matchLog・parseLog: 壊れたデータでも落ちない', () => {
+  assert.equal(matchLog(null, null).status, 'none');
+  assert.equal(matchLog({ endDt: 'x', endMah: 1, file: '' }, [null, { dt: 42, mah: '1' }]).status, 'none');
+  assert.equal(parseLog(null, null).ok, false);
+});

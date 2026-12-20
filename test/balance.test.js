@@ -182,3 +182,19 @@ test('新総合: 同点は負荷時回転数の高い方が上', () => {
   const m = newScores([A, { ...A, no: '009', rpm: '16500' }]);
   assert.equal(m.get('009').rank, 1);
 });
+
+test('後日の手入力(ver なし)で過去の ver 2 計測の点が消えない。ver は文字 "2" でもよい', () => {
+  const hand = { no: '001', rpm: '15000', date: '2027-01-01' };
+  const a2 = { ...A, ver: '2', date: '2026-12-01' };
+  assert.ok(balOf(a2));
+  assert.equal(balanceScores([a2, hand, B], REF).get('001').score, 54);
+  assert.equal(balanceScores([hand, a2, B], REF).get('001').score, 54);
+  // 同じ番号の ver 2 が複数あれば一番新しい回(古い回は基準・平均にも二重に入らない)
+  const newer = { ...C, no: '001', date: '2026-12-20' };
+  assert.equal(balanceScores([a2, newer], REF).get('001').score, 95);
+  assert.equal(balanceScores([newer, a2], REF).get('001').score, 95);
+  assert.deepEqual(autoRef([A, hand, B, C, D]), autoRef([A, B, C, D]));
+  assert.deepEqual(newRefOf([A, hand, B, C, D]), newRefOf([A, B, C, D]));
+  assert.equal(newScores([A, hand, B, C, D]).get('001').score, 54);
+  assert.equal(newScores([A, hand, B, C, D]).get('001').total, 4);
+});

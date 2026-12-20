@@ -71,3 +71,17 @@ test('fromLines: 読めない行は飛ばす', () => {
   assert.equal(d.ir.length, 0);
   assert.equal(d.rest.length, 0);
 });
+
+test('fromLines・devFeatures・irSplit: 壊れた形でも落ちない', () => {
+  // rows だけあって rest / ir がない形(保存データが欠けたとき)
+  assert.deepEqual(devFeatures({ src: 'dev', rows: [[0, 1400, 2000, 0, 250]] }), {});
+  assert.deepEqual(devFeatures(null), {});
+  assert.deepEqual(devFeatures({ rest: 'x', ir: [null, [1, 2]], jump: { v0Mv: 'a', v2aMv: 1500 }, end: 42 }),
+    { irFastMohm: null, irSlowMohm: null, irRounds: 0 });
+  assert.deepEqual(irSplit(null), { irFastMohm: null, irSlowMohm: null, irRounds: 0 });
+  assert.deepEqual(irSplit([null, 'x', [0, 1700, 2000, 0, 1]]), { irFastMohm: null, irSlowMohm: null, irRounds: 0 });
+  const d = fromLines(null);
+  assert.deepEqual(d.rows, []);
+  assert.equal(d.irFrom, 0);
+  assert.deepEqual(fromLines({ lines: 'x' }).rows, []);
+});

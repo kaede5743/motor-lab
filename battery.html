@@ -101,7 +101,7 @@
     <h2>電池の一覧</h2>
     <div id="cells"></div>
     <p class="note" id="cells-note"></p>
-    <p class="note"><button class="btn del" data-act="clearAll">記録を全部消す(メモ・生産年は残す)</button></p>
+    <p class="note"><button class="btn del" data-act="clearAll">記録・充電の形・指標を全部消す(メモ・生産年は残す)</button></p>
   </section>
   <section class="panel">
     <h2>止め方と内部抵抗</h2>
@@ -133,7 +133,7 @@
   <section class="panel">
     <h2>ペアの候補</h2>
     <div id="pairs"></div>
-    <p class="note">25℃に直した信頼できる最新の回(ピークか測るだけで、接触の疑いのない回)で比べます。差の小さい組から順に取ります。ペアは同じ生産年(メモの先頭「26-050C」の 26)どうしだけで、年を書いていない電池は出しません。本体と同じ決め方です。</p>
+    <p class="note">25℃に直した信頼できる最新の回(ピークか測るだけで、接触の疑いのない回)で比べます。余る電池が一番少なく、差の合計が一番小さくなる組み合わせを出します(差の小さい順に並べ、先頭がおすすめ)。ペアは同じ生産年(メモの先頭「26-050C」の 26)どうしだけで、年を書いていない電池は出しません。</p>
   </section>
 </main>
 
@@ -165,7 +165,10 @@ const susText = (v) => SUS.filter(([b]) => v & b).map(([, t]) => t).join('・');
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = (v, d = 1) => (typeof v === 'number' && Number.isFinite(v) ? v.toFixed(d) : '—');
-const shortDt = (dt) => (typeof dt === 'string' && dt.length >= 16 ? `${dt.slice(0, 4)}/${dt.slice(5, 7)}/${dt.slice(8, 10)} ${dt.slice(11, 16)}` : esc(dt));
+// 日時は決まった形のときだけ切り出して表示し、それ以外はそのまま(エスケープして)出す。
+// 形を見ずに切り出すと、壊れた/細工された日時の中の < や " がそのまま画面に入ってしまう
+const shortDt = (dt) => (typeof dt === 'string' && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(dt)
+  ? `${dt.slice(0, 4)}/${dt.slice(5, 7)}/${dt.slice(8, 10)} ${dt.slice(11, 16)}` : esc(dt));
 function setStatus(text, cls) { const el = $('sync-status'); el.textContent = '● ' + text; el.className = 'sync-status' + (cls ? ' ' + cls : ''); }
 
 let data = { schema: 1, recs: [], memos: {}, deleted: [] };
@@ -192,25 +195,51 @@ const AXES = [
 ];
 const WHY_COLOR = { PEAK: 'var(--good)', VMAX: 'var(--danger)', FLAT: 'var(--orange)', RE: 'var(--muted)' };
 const keyOf = (r) => SD.dtKey(r.dt);
-const normalizeFeat = (p) => ({ items: p && p.items && typeof p.items === 'object' ? p.items : {} });
+// 指標の読み込み: items の中身が null や数・文字列など壊れていても画面全体が落ちないように、
+// 物の形をしたものだけ残す(壊れた1件は「形なし」として扱う)
+const normalizeFeat = (p) => {
+  const src = p && p.items && typeof p.items === 'object' && !Array.isArray(p.items) ? p.items : {};
+  const items = {};
+  for (const [k, v] of Object.entries(src)) if (v && typeof v === 'object' && !Array.isArray(v)) items[k] = v;
+  return { items };
+};
 // 指標の中身: スマホが本体の SD から送った形は、まず {pending:true}(このページが計算する)。ログが無かった記録は {none:'nolog'|'mah'|'norec'}
 const featReady = (f) => !!f && !f.pending && !f.none;
 const featOf = (key) => (featReady(feat.items[key]) ? feat.items[key] : null);
-const NONE_TEXT = { nolog: 'SD にログなし', mah: 'ログと量が合わない', norec: '本体に記録なし', sd: 'SD が読めない' };
+const NONE_TEXT = { nolog: 'SD にログなし', mah: 'ログと量が合わない', norec: '本体に記録なし', sd: 'SD が読めない', bad: '形のデータが壊れている' };
 
-async function putCurve(key, curve) {
-  if (DEMO) { demoCurves.set(key, curve); return; }
-  await firebase.firestore().collection('kaedeBatteryLab').doc('curve_' + key).set({ payload: JSON.stringify(curve), updatedAt: Date.now() });
+const curveRef = (key) => firebase.firestore().collection('kaedeBatteryLab').doc('curve_' + key);
+// SD のログから登録するとき用: 計算・登録の間にスマホから本体の形(src:'dev')が届いていたら上書きしない。
+// 読んでから書くまでの間にも届くことがあるので、確認と書き込みを 1つの transaction で行う。
+// 戻り値 true = 登録した / false = 本体の形があったので登録しなかった
+async function putCurveIfNotDev(key, curve) {
+  if (DEMO) {
+    const cur = demoCurves.get(key);
+    if (cur && cur.src === 'dev') return false;
+    demoCurves.set(key, curve);
+    return true;
+  }
+  let wrote = false;
+  await firebase.firestore().runTransaction(async (tx) => {
+    const snap = await tx.get(curveRef(key));
+    if (snap.exists) {
+      let cur = null;
+      try { cur = JSON.parse(snap.get('payload') || 'null'); } catch { cur = null; }
+      if (cur && cur.src === 'dev') return;   // 本体の形を残す
+    }
+    tx.set(curveRef(key), { payload: JSON.stringify(curve), updatedAt: Date.now() });
+    wrote = true;
+  });
+  return wrote;
 }
+// 形を読む。無いときは null、payload が壊れているときは例外(呼ぶ側でその1件だけ外す)
 async function getCurve(key) {
   if (DEMO) return demoCurves.get(key) || null;
-  const snap = await firebase.firestore().collection('kaedeBatteryLab').doc('curve_' + key).get();
-  const c = snap.exists ? JSON.parse(snap.get('payload') || 'null') : null;
-  return c && Array.isArray(c.lines) ? DC.fromLines(c) : c;   // 本体の形はファイルの行のまま置いてある
-}
-async function delCurve(key) {
-  if (DEMO) { demoCurves.delete(key); return; }
-  await firebase.firestore().collection('kaedeBatteryLab').doc('curve_' + key).delete();
+  const snap = await curveRef(key).get();
+  if (!snap.exists) return null;
+  const c = JSON.parse(snap.get('payload') || 'null');
+  if (!c || typeof c !== 'object' || Array.isArray(c)) return null;
+  return Array.isArray(c.lines) ? DC.fromLines(c) : c;   // 本体の形はファイルの行のまま置いてある
 }
 async function updateFeat(fn, okText) {
   if (DEMO) { fn(feat); render(); if (okText) setStatus(okText + '(見本)', 'ok'); return true; }
@@ -231,11 +260,15 @@ async function updateFeat(fn, okText) {
 }
 
 function normalize(p) {
+  const memos = {};
+  if (p?.memos && typeof p.memos === 'object' && !Array.isArray(p.memos)) {
+    for (const [k, v] of Object.entries(p.memos)) if (typeof v === 'string') memos[k] = v;
+  }
   return {
     schema: 1,
-    recs: Array.isArray(p?.recs) ? p.recs.filter((r) => r && Number.isInteger(r.no) && typeof r.dt === 'string') : [],
-    memos: p?.memos && typeof p.memos === 'object' ? p.memos : {},
-    deleted: Array.isArray(p?.deleted) ? p.deleted : [],
+    recs: Array.isArray(p?.recs) ? p.recs.filter((r) => r && typeof r === 'object' && Number.isInteger(r.no) && typeof r.dt === 'string') : [],
+    memos,
+    deleted: Array.isArray(p?.deleted) ? p.deleted.filter((x) => typeof x === 'string') : [],
   };
 }
 
@@ -277,8 +310,8 @@ function renderReasonIr(slope) {
   const names = ['低い', '中', '高い'];
   let h = '<div class="tbl-wrap"><table><thead><tr><th>内部抵抗</th><th>回数</th><th>ピーク</th><th>電圧上限</th><th>伸びない</th><th>ピーク以外</th><th>量 mAh<br>(ピークの回)</th><th>量 mAh<br>(全部)</th></tr></thead><tbody>';
   t.forEach((b, i) => {
-    h += `<tr><td><b>${names[i] || ''}</b> <span class="num">${fmt(b.lo)}〜${fmt(b.hi)}</span></td><td class="num">${b.n}</td><td class="num">${b.peak}</td>
-      <td class="num">${b.vmax}</td><td class="num">${b.flat}</td><td class="num">${b.notPeakPct}%</td><td class="num">${b.mahPeak ?? '—'}</td><td class="num">${b.mahAll ?? '—'}</td></tr>`;
+    h += `<tr><td><b>${names[i] || ''}</b> <span class="num">${fmt(b.lo)}〜${fmt(b.hi)}</span></td><td class="num">${fmt(b.n, 0)}</td><td class="num">${fmt(b.peak, 0)}</td>
+      <td class="num">${fmt(b.vmax, 0)}</td><td class="num">${fmt(b.flat, 0)}</td><td class="num">${fmt(b.notPeakPct, 0)}%</td><td class="num">${fmt(b.mahPeak, 0)}</td><td class="num">${fmt(b.mahAll, 0)}</td></tr>`;
   });
   el.innerHTML = h + '</tbody></table></div>';
 }
@@ -290,9 +323,10 @@ function scatterPoints(slope) {
     if (k === 'mah') return typeof r.mah === 'number' && r.mah > 0 ? r.mah : null;
     if (k === 'v0') return typeof r.v0 === 'number' && r.v0 > 0 ? r.v0 : null;   // 記録の列(本体 2026-12-13 から)
     const f = featOf(keyOf(r));
-    return f && typeof f[k] === 'number' ? f[k] : null;
+    return f && typeof f[k] === 'number' && Number.isFinite(f[k]) ? f[k] : null;
   };
-  return data.recs.map((r) => ({ r, x: val(r, axX), y: val(r, axY) })).filter((p) => p.x !== null && p.y !== null);
+  return data.recs.map((r) => ({ r, x: val(r, axX), y: val(r, axY) }))
+    .filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y));
 }
 
 function renderScatter(slope) {
@@ -319,7 +353,7 @@ function renderScatter(slope) {
   g += `<text x="${L + 6}" y="${T + 10}">${esc(yt)}</text>`;
   for (const p of pts) {
     g += `<circle cx="${x(p.x).toFixed(1)}" cy="${y(p.y).toFixed(1)}" r="4.5" fill="${WHY_COLOR[p.r.why] || 'var(--blue)'}" fill-opacity=".8" data-no="${p.r.no}" style="cursor:pointer">
-      <title>No.${p.r.no} ${esc(shortDt(p.r.dt))} ${esc(REASON[p.r.why] || p.r.why || '')}: ${p.x.toFixed(xd)} / ${p.y.toFixed(yd)}</title></circle>`;
+      <title>No.${p.r.no} ${shortDt(p.r.dt)} ${esc(REASON[p.r.why] || p.r.why || '')}: ${p.x.toFixed(xd)} / ${p.y.toFixed(yd)}</title></circle>`;
   }
   el.innerHTML = `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="散らばり図">${g}</svg>
     <div class="legend">${Object.entries({ PEAK: 'ピーク', VMAX: '電圧上限', FLAT: '伸びなくなった' }).map(([k, t]) => `<span><i style="background:${WHY_COLOR[k]}"></i>${t}</span>`).join('')}</div>`;
@@ -362,11 +396,11 @@ function renderSd() {
     else if (x.m.status === 'none') st = '記録なし';
     else if (x.m.status === 'multi' && !x.pick) {
       st = '決められない';
-      rec = `<select data-sdpick="${i}"><option value="">選ぶ</option>${x.m.cands.map((r, j) => `<option value="${j}">No.${r.no} ${esc(shortDt(r.dt))} ${r.mah}mAh</option>`).join('')}</select>`;
+      rec = `<select data-sdpick="${i}"><option value="">選ぶ</option>${x.m.cands.map((r, j) => `<option value="${j}">No.${esc(r.no)} ${shortDt(r.dt)} ${esc(r.mah)}mAh</option>`).join('')}</select>`;
     } else {
       const f = feat.items[keyOf(x.pick)];
       st = f && !f.none ? (f.src === 'dev' ? '本体の形あり' : '登録済み') : '結びつけた';
-      rec = `No.${x.pick.no} ${esc(shortDt(x.pick.dt))} ${x.pick.mah}mAh ${esc(REASON[x.pick.why] || x.pick.why || '')}`;
+      rec = `No.${esc(x.pick.no)} ${shortDt(x.pick.dt)} ${esc(x.pick.mah)}mAh ${esc(REASON[x.pick.why] || x.pick.why || '')}`;
     }
     cnt[st] = (cnt[st] || 0) + 1;
     const name = String(x.log.file || '').split('/').pop();
@@ -384,38 +418,79 @@ async function saveSd() {
   if (!todo.length) return;
   $('sd-save').disabled = true;
   const add = {};
-  let done = 0;
-  try {
-    for (const x of todo) {
+  let done = 0, failed = 0, keptDev = 0;
+  for (const x of todo) {
+    try {
       const curve = SD.toCurve(x.log, x.pick);
       const key = keyOf(x.pick);
-      await putCurve(key, curve);
+      // 登録の間にスマホから本体の形が届いていたら、そちらを残してこの件は登録しない
+      if (!(await putCurveIfNotDev(key, curve))) { keptDev++; continue; }
       add[key] = { ...FT.features(curve, x.pick.why), src: 'sd', cv: 0 };
       done++;
-      setStatus(`充電の形を登録しています ${done}/${todo.length}`);
+      setStatus(`充電の形を登録しています ${done + failed + keptDev}/${todo.length}`);
+    } catch (e) {
+      // 1件失敗しても残りは続ける。失敗は最後の表示で必ず伝える(成功の表示で隠さない)
+      console.warn('充電の形を保存できませんでした', e);
+      failed++;
     }
-  } catch (e) {
-    console.warn('充電の形を保存できませんでした', e);
-    setStatus(`充電の形を保存できませんでした(${done} 件まで)`, 'error');
   }
-  if (done) await updateFeat((p) => { Object.assign(p.items, add); }, `充電の形を ${done} 件登録しました`);
+  let featOk = true, added = 0;
+  if (done) {
+    featOk = await updateFeat((p) => {
+      added = 0;   // transaction がやり直されても数え直す
+      for (const [k, v] of Object.entries(add)) {
+        // 指標を書くまでの間に本体の形(pending・計算済み)が届いていたら上書きしない
+        const cur = p.items[k];
+        if (cur && !cur.none) continue;
+        p.items[k] = v;
+        added++;
+      }
+    });
+  }
+  const kept = keptDev + (done - added);   // 形・指標のどちらかの段階で本体の形を残した件数
+  if (!featOk) setStatus(`充電の形は登録しましたが、指標を保存できませんでした(${done} 件)`, 'error');
+  else if (failed) setStatus(`充電の形を ${added} 件登録しましたが、${failed} 件は保存できませんでした`, 'error');
+  else if (kept) setStatus(`充電の形を ${added} 件登録しました(本体の形が届いていた ${kept} 件はそのまま)`, 'ok');
+  else setStatus(`充電の形を ${added} 件登録しました`, 'ok');
   $('sd-save').disabled = false;
   renderSd();
 }
 
-// 式(FEAT_VER)を変えたあと: 全部の形を読み直して計算し直す
+// 式(FEAT_VER)を変えたあと: 全部の形を読み直して計算し直す。
+// 計算中(pending)のものは computePending が新しい式で計算するので、ここでは計算済みのものだけ。
 async function redoFeat() {
-  const keys = Object.keys(feat.items).filter((k) => !feat.items[k].none);
+  const keys = Object.keys(feat.items).filter((k) => featReady(feat.items[k]));
   const byKey = new Map(data.recs.map((r) => [keyOf(r), r]));
-  const out = {};
-  let done = 0;
+  const out = {};   // key → {指標, 計算のもとにした src/cv}
+  let done = 0, failed = 0, missing = 0;
   for (const k of keys) {
-    const curve = await getCurve(k);
-    const r = byKey.get(k);
-    if (curve) out[k] = { ...featOfCurve(curve, r ? r.why : ''), src: feat.items[k].src, cv: feat.items[k].cv };
+    try {
+      const curve = await getCurve(k);
+      const r = byKey.get(k);
+      if (curve) out[k] = { v: { ...featOfCurve(curve, r ? r.why : ''), src: feat.items[k].src, cv: feat.items[k].cv }, src: feat.items[k].src, cv: feat.items[k].cv };
+      else missing++;
+    } catch (e) {
+      // 壊れた形が1件あっても残りは計算し直す
+      console.warn('充電の形を読めませんでした', k, e);
+      failed++;
+    }
     setStatus(`指標を計算し直しています ${++done}/${keys.length}`);
   }
-  await updateFeat((p) => { for (const [k, v] of Object.entries(out)) p.items[k] = v; }, `指標を ${Object.keys(out).length} 件計算し直しました`);
+  let saved = 0, keptNew = 0;
+  const ok = await updateFeat((p) => {
+    saved = 0; keptNew = 0;   // transaction がやり直されても数え直す
+    for (const [k, x] of Object.entries(out)) {
+      const cur = p.items[k];
+      // 計算している間にスマホから新しい形(pending など)が届いていたら、古い計算で上書きしない
+      if (!featReady(cur) || cur.src !== x.src || cur.cv !== x.cv) { keptNew++; continue; }
+      p.items[k] = x.v;
+      saved++;
+    }
+  });
+  if (!ok) setStatus('指標を保存できませんでした', 'error');
+  else if (failed || missing) setStatus(`指標を ${saved} 件計算し直しましたが、${failed + missing} 件は形を読めませんでした`, 'error');
+  else if (keptNew) setStatus(`指標を ${saved} 件計算し直しました(新しい形が届いていた ${keptNew} 件はそのまま)`, 'ok');
+  else setStatus(`指標を ${saved} 件計算し直しました`, 'ok');
 }
 
 // 詳細の表の「入りきり」の欄
@@ -424,29 +499,102 @@ function fullCell(key) {
   if (!f) return '<span class="note">形なし</span>';
   if (f.none) return `<span class="note">形なし(${esc(NONE_TEXT[f.none] || f.none)})</span>`;
   if (f.pending) return '<span class="note">計算中</span>';
-  return `<span class="tag ${f.full || ''}">${esc(FT.FULL_TEXT[f.full] || '—')}</span> <button class="btn del" style="color:var(--blue)" data-act="curve" data-key="${key}">形</button>`;
+  // full は保存されたデータそのままなので、決まった値のときだけ class に入れる(属性の中に生で入れない)
+  const cls = Object.prototype.hasOwnProperty.call(FT.FULL_TEXT, f.full) ? f.full : '';
+  return `<span class="tag ${cls}">${esc(FT.FULL_TEXT[f.full] || '—')}</span> <button class="btn del" style="color:var(--blue)" data-act="curve" data-key="${esc(key)}">形</button>`;
 }
 
-// スマホが本体の SD から送った形(pending)の指標を計算して置く。1つずつ、重ならないように
+// スマホが本体の SD から送った形(pending)の指標を計算して置く。重ならないように1回ずつ。
+// 壊れた形が1件あっても、そこで止まらず残りを計算する。壊れたものは {none:'bad'} の印を付けて
+// 二度と計算し直さない(印がないと、snapshot のたびに同じ所で止まって後ろが全部計算できない)。
+// 記録・形がまだ届いていないだけのものは、しばらく待ってからもう一度見る(届く順番のずれがあるため)。
 let pendingBusy = false;
+let pendingTimer = null;
+let pendingSaveFails = 0;
+let pendingWaitRetries = 0;   // 届くのを待つ・読み直しの繰り返しが際限なく続かないように
+const pendingMissSince = new Map();   // key → 記録/形が見つからなかった最初の時刻
+const PENDING_MISS_MS = 60 * 1000;    // これだけ待っても見つからなければ壊れているとみなす
+function schedulePendingRetry(ms) {
+  if (pendingTimer) return;
+  pendingTimer = setTimeout(() => { pendingTimer = null; computePending(); }, ms);
+}
 async function computePending() {
   if (pendingBusy) return;
-  const keys = Object.keys(feat.items).filter((k) => feat.items[k].pending);
-  if (!keys.length) return;
   pendingBusy = true;
   try {
-    const byKey = new Map(data.recs.map((r) => [keyOf(r), r]));
-    const out = {};
-    for (const k of keys) {
-      const r = byKey.get(k);
-      if (!r) continue;   // 記録がまだ読めていない(読めたらもう一度呼ばれる)
-      const curve = await getCurve(k);
-      if (!curve) continue;
-      out[k] = { ...featOfCurve(curve, r.why), src: curve.src || 'sd', cv: Number.isInteger(curve.cv) ? curve.cv : 0 };
-    }
-    if (Object.keys(out).length) {
-      await updateFeat((p) => { for (const [k, v] of Object.entries(out)) if (p.items[k] && p.items[k].pending) p.items[k] = v; },
-        `本体から届いた充電の形 ${Object.keys(out).length} 件の指標を計算しました`);
+    const attempted = new Set();   // この回で見た pending(同じものは繰り返さない。新しい cv が来たら別物として見る)
+    for (;;) {
+      const keys = Object.keys(feat.items).filter((k) => {
+        const f = feat.items[k];
+        return f && f.pending && !attempted.has(`${k}|${f.src}|${f.cv}`);
+      });
+      if (!keys.length) break;
+      const byKey = new Map(data.recs.map((r) => [keyOf(r), r]));
+      const out = {};   // key → {指標, もとの src/cv}
+      const bad = {};   // key → もとの src/cv
+      let waiting = false;
+      for (const k of keys) {
+        const pend = feat.items[k];
+        attempted.add(`${k}|${pend.src}|${pend.cv}`);
+        try {
+          const r = byKey.get(k);
+          let curve = null;
+          if (r) {
+            try {
+              curve = await getCurve(k);
+            } catch (e) {
+              if (!(e instanceof SyntaxError)) {
+                // 通信などの一時的な失敗は壊れている扱いにしない。少し待ってやり直す
+                console.warn('充電の形を読めませんでした(あとでやり直します)', k, e);
+                waiting = true;
+                continue;
+              }
+              throw e;   // payload が読めないものは何度やっても同じ
+            }
+          }
+          if (!r || !curve) {
+            // まだ届いていないだけかもしれない。待っても来なければ壊れている印を付ける
+            if (!pendingMissSince.has(k)) pendingMissSince.set(k, Date.now());
+            if (Date.now() - pendingMissSince.get(k) >= PENDING_MISS_MS) bad[k] = pend;
+            else waiting = true;
+            continue;
+          }
+          if (!Array.isArray(curve.rows)) { bad[k] = pend; continue; }   // 形の行がない
+          out[k] = { v: { ...featOfCurve(curve, r.why), src: curve.src || 'sd', cv: Number.isInteger(curve.cv) ? curve.cv : 0 }, src: pend.src, cv: pend.cv };
+          pendingMissSince.delete(k);
+        } catch (e) {
+          // payload が読めない・計算で落ちるものは、何度やっても同じなので印を付けて外す
+          console.warn('届いた充電の形の指標を計算できませんでした', k, e);
+          bad[k] = pend;
+        }
+      }
+      if (waiting && ++pendingWaitRetries <= 20) schedulePendingRetry(15 * 1000);
+      if (!waiting) pendingWaitRetries = 0;
+      if (!Object.keys(out).length && !Object.keys(bad).length) break;
+      let saved = 0, marked = 0;
+      const ok = await updateFeat((p) => {
+        saved = 0; marked = 0;   // transaction がやり直されても数え直す
+        // 計算している間に新しい形が届いていたら(pending の src/cv が変わっていたら)上書きしない。
+        // その新しい pending は次の周回で計算する
+        const stillSame = (k, pend) => p.items[k] && p.items[k].pending && p.items[k].src === pend.src && p.items[k].cv === pend.cv;
+        for (const [k, x] of Object.entries(out)) if (stillSame(k, x)) { p.items[k] = x.v; saved++; }
+        for (const [k, pend] of Object.entries(bad)) {
+          if (stillSame(k, pend)) { p.items[k] = { none: 'bad', src: pend.src, cv: pend.cv }; marked++; pendingMissSince.delete(k); }
+        }
+      });
+      if (!ok) {
+        // 保存に失敗したら少し待ってやり直す(際限なくは繰り返さない)
+        if (++pendingSaveFails <= 3) schedulePendingRetry(10 * 1000);
+        break;
+      }
+      pendingSaveFails = 0;
+      if (saved || marked) {
+        setStatus(marked
+          ? `本体から届いた充電の形 ${saved} 件の指標を計算しました(壊れていた ${marked} 件は形なしにしました)`
+          : `本体から届いた充電の形 ${saved} 件の指標を計算しました`, marked ? 'error' : 'ok');
+      }
+      // 保存で feat が変わり snapshot が来る前に、届いたばかりの pending があれば続けて見る
+      if (DEMO) break;   // 見本は updateFeat の中で描き直すので、ここで回すと二重になる
     }
   } catch (e) {
     console.warn('届いた充電の形の指標を計算できませんでした', e);
@@ -457,8 +605,9 @@ async function computePending() {
 
 /* ---------- 充電の形のグラフ(横 = 入った量、縦 = 電圧と温度) ---------- */
 function curveSvg(curve, f) {
-  const end = Number.isInteger(curve.irFrom) ? curve.irFrom : curve.rows.length;
-  const rows = curve.rows.slice(0, end);
+  const all = curve && Array.isArray(curve.rows) ? curve.rows : [];
+  const end = Number.isInteger(curve?.irFrom) ? Math.max(0, Math.min(curve.irFrom, all.length)) : all.length;
+  const rows = all.slice(0, end).filter((r) => Array.isArray(r) && Number.isFinite(r[1]) && Number.isFinite(r[3]));
   if (rows.length < 2) return '<div class="empty">形の行が足りません。</div>';
   const W = 640, H = 240, L = 48, R = 40, T = 12, B = 26;
   const qx = rows[rows.length - 1][3] / 10 || 1;
@@ -519,10 +668,26 @@ function chartSvg(recs, slope) {
     <div class="legend"><span><i style="background:var(--yellow)"></i>内部抵抗 25℃ mΩ(比べられる回だけ)</span></div>`;
 }
 
+// メモの入力途中の保持: snapshot が来るたびに詳細を描き直すので、そのままでは入力中の文字とフォーカスが消える。
+// 描き直す前に「保存されていない入力」とフォーカス・カーソル位置を控え、同じ電池なら描き直したあとに戻す。
+// 日本語入力の変換中は詳細の描き直し自体を後回しにする(変換が途中で切れるため)。
+let memoRendered = null;   // {no, value} 最後に描いたときのメモ
+let memoComposing = false;
+document.addEventListener('compositionstart', (e) => { if (e.target.id === 'memo-input') memoComposing = true; });
+document.addEventListener('compositionend', (e) => { if (e.target.id === 'memo-input') { memoComposing = false; render(); } });
+
 function renderDetail(slope) {
   const panel = $('detail-panel');
   const recs = selected === null ? [] : data.recs.filter((r) => r.no === selected).sort((a, b) => (a.dt < b.dt ? -1 : 1));
-  if (selected === null || !recs.length) { panel.style.display = 'none'; selected = null; return; }
+  if (selected === null || !recs.length) { panel.style.display = 'none'; selected = null; memoRendered = null; return; }
+  if (memoComposing && memoRendered && memoRendered.no === selected) return;   // 変換中は触らない(終わったら描き直す)
+  const prevInput = $('memo-input');
+  let keep = prevInput && memoRendered && memoRendered.no === selected && prevInput.value !== memoRendered.value
+    ? { value: prevInput.value, focused: document.activeElement === prevInput, start: prevInput.selectionStart, end: prevInput.selectionEnd }
+    : (prevInput && document.activeElement === prevInput && memoRendered && memoRendered.no === selected
+      ? { value: prevInput.value, focused: true, start: prevInput.selectionStart, end: prevInput.selectionEnd } : null);
+  // 保存が済んで snapshot が返ってきただけなら、保存されたメモの方を出す
+  if (keep && !keep.focused && keep.value.trim().slice(0, 60) === (data.memos[selected] || '')) keep = null;
   const [s] = BL.summarize(recs, slope);
   let h = `<div class="detail-head"><h2>No.${selected}</h2><button class="btn" data-act="close">閉じる</button></div>
     <div class="stats">
@@ -533,7 +698,7 @@ function renderDetail(slope) {
     </div>
     <div class="memo-row"><input id="memo-input" maxlength="60" placeholder="メモ(銘柄・買った日など)" value="${esc(data.memos[selected] || '')}"><button class="btn" data-act="memo">保存</button></div>
     ${chartSvg(recs, slope)}
-    ${curveOpen && recs.some((r) => keyOf(r) === curveOpen.key) ? `<h2 style="margin-top:14px;">充電の形 ${esc(shortDt(recs.find((r) => keyOf(r) === curveOpen.key).dt))}</h2>${featList(featOf(curveOpen.key))}${curveSvg(curveOpen.curve, featOf(curveOpen.key))}` : ''}
+    ${curveOpen && recs.some((r) => keyOf(r) === curveOpen.key) ? `<h2 style="margin-top:14px;">充電の形 ${shortDt(recs.find((r) => keyOf(r) === curveOpen.key).dt)}</h2>${featList(featOf(curveOpen.key))}${curveSvg(curveOpen.curve, featOf(curveOpen.key))}` : ''}
     <div class="tbl-wrap"><table><thead><tr><th>日時</th><th>mΩ</th><th>温度 ℃</th><th>25℃ mΩ</th><th>mAh</th><th>止まり方</th><th>入りきり</th><th></th></tr></thead><tbody>`;
   for (const r of [...recs].reverse()) {
     const v = BL.irAt25(r, slope);
@@ -541,17 +706,28 @@ function renderDetail(slope) {
       : BL.comparable(r) ? fmt(v) : `<span class="note">${fmt(v)}(比べない)</span>`;
     const sus = r.sus ? `<br><span class="note up">接触の疑い: ${esc(susText(r.sus))}</span>` : '';
     h += `<tr><td class="num">${shortDt(r.dt)}</td><td class="num">${fmt(r.ir)}</td><td class="num">${fmt(r.tc)}</td><td class="num">${v25}</td>
-      <td class="num">${r.mah}</td><td>${esc(REASON[r.why] || r.why || '')}${sus}</td>
+      <td class="num">${esc(r.mah ?? '—')}</td><td>${esc(REASON[r.why] || r.why || '')}${sus}</td>
       <td>${fullCell(keyOf(r))}</td>
       <td><button class="btn del" data-act="del" data-sig="${esc(BL.recordSig(r))}">消す</button></td></tr>`;
   }
   panel.innerHTML = h + '</tbody></table></div><p class="note">消した記録はバッテリーラボに二度と登録されません(本体の記録はそのまま)。</p>';
   panel.style.display = '';
+  memoRendered = { no: selected, value: data.memos[selected] || '' };
+  if (keep) {
+    const input = $('memo-input');
+    if (input) {
+      input.value = keep.value;
+      if (keep.focused) {
+        input.focus();
+        try { input.setSelectionRange(keep.start, keep.end); } catch { /* カーソル位置を戻せなくても入力は残る */ }
+      }
+    }
+  }
 }
 
 /* ---------- 書き込み(マスターだけ。payload を読み直してから直す) ---------- */
 async function update(fn, okText) {
-  if (DEMO) { fn(data); render(); setStatus(okText + '(見本)', 'ok'); return; }
+  if (DEMO) { fn(data); render(); if (okText) setStatus(okText + '(見本)', 'ok'); return true; }
   try {
     await firebase.firestore().runTransaction(async (tx) => {
       const snap = await tx.get(docRef);
@@ -559,10 +735,12 @@ async function update(fn, okText) {
       fn(p);
       tx.set(docRef, { payload: JSON.stringify(p), updatedAt: Date.now() });
     });
-    setStatus(okText, 'ok');
+    if (okText) setStatus(okText, 'ok');
+    return true;
   } catch (e) {
     console.warn('保存できませんでした', e);
     setStatus('保存できませんでした', 'error');
+    return false;
   }
 }
 
@@ -575,6 +753,121 @@ document.addEventListener('change', (e) => {
     if (x && e.target.value !== '') { x.pick = x.m.cands[+e.target.value]; renderSd(); }
   }
 });
+
+/* ---------- 削除(記録・指標・形をまとめて消す) ---------- */
+// 印(番号|日時|mAh|抵抗)から形の鍵(日時の数字14桁)を取り出す。形が合わなければ ''
+const keyFromSig = (sig) => {
+  const dt = String(sig || '').split('|')[1] || '';
+  return /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(dt) ? SD.dtKey(dt) : '';
+};
+
+// 記録1件を消す。記録(main)・指標(feat)・形(curve_*)を 1つの transaction で消すので、
+// 途中で失敗して「記録だけ消えて形が残る」ような中途半端な状態にならない。
+// 削除印は番号入りの新しい印と、旧い受け口が照合する番号なしの旧い印の両方を残す
+// (旧い印だけでは同じ秒・同じ量・同じ抵抗の別の電池まで再登録できなくなるが、
+//  受け口が新しい印を見るようになるまでは、消した記録が戻ってくるよりはましなため)。
+async function deleteRecord(sig) {
+  const target = data.recs.find((x) => BL.recordSig(x) === sig);
+  const key = target ? keyOf(target) : keyFromSig(sig);
+  const applyLocal = () => {   // 見本用
+    data.recs = data.recs.filter((x) => BL.recordSig(x) !== sig);
+    for (const s of [sig, target ? BL.recordSigOld(target) : null]) if (s && !data.deleted.includes(s)) data.deleted.push(s);
+    if (key && !data.recs.some((x) => keyOf(x) === key)) { delete feat.items[key]; demoCurves.delete(key); }
+  };
+  try {
+    if (DEMO) {
+      applyLocal();
+    } else {
+      await firebase.firestore().runTransaction(async (tx) => {
+        const snap = await tx.get(docRef);
+        const featSnap = key ? await tx.get(featRef) : null;
+        const p = normalize(snap.exists ? JSON.parse(snap.get('payload') || '{}') : {});
+        const removed = p.recs.filter((x) => BL.recordSig(x) === sig);
+        p.recs = p.recs.filter((x) => BL.recordSig(x) !== sig);
+        const sigs = [sig, ...removed.map((x) => BL.recordSigOld(x)), ...(target ? [BL.recordSigOld(target)] : [])];
+        for (const s of sigs) if (!p.deleted.includes(s)) p.deleted.push(s);
+        tx.set(docRef, { payload: JSON.stringify(p), updatedAt: Date.now() });
+        // 同じ日時のほかの記録がなければ、その形と指標も一緒に消す
+        if (key && !p.recs.some((x) => keyOf(x) === key)) {
+          const f = normalizeFeat(featSnap && featSnap.exists ? JSON.parse(featSnap.get('payload') || '{}') : {});
+          delete f.items[key];
+          tx.set(featRef, { payload: JSON.stringify(f), updatedAt: Date.now() });
+          tx.delete(curveRef(key));
+        }
+      });
+    }
+    if (curveOpen && curveOpen.key === key) curveOpen = null;
+    sdRows = sdRows.filter((x) => !x.pick || BL.recordSig(x.pick) !== sig);   // 消した記録に形を登録し直さない
+    if (DEMO) render();
+    setStatus('記録を消しました' + (DEMO ? '(見本)' : ''), 'ok');
+  } catch (e) {
+    console.warn('記録を消せませんでした', e);
+    setStatus('記録を消せませんでした', 'error');
+  }
+}
+
+// 記録を全部消して始め直す(メモ・生産年・削除印は残す)。指標と充電の形も一緒に消す
+// (残すと、記録のない形・指標がたまって散らばり図の件数などに残る)。
+// 本体の記録は本体で消す(消した記録の印は付けないので、同じ記録がまた届けば入る)。
+async function clearAllRecords() {
+  const knownKeys = new Set([...Object.keys(feat.items), ...data.recs.map(keyOf)].filter((k) => /^\d{14}$/.test(k)));
+  try {
+    let keys;
+    if (DEMO) {
+      data.recs = [];
+      feat.items = {};
+      demoCurves.clear();
+      keys = [];
+    } else {
+      await firebase.firestore().runTransaction(async (tx) => {
+        const snap = await tx.get(docRef);
+        const featSnap = await tx.get(featRef);
+        const p = normalize(snap.exists ? JSON.parse(snap.get('payload') || '{}') : {});
+        const f = normalizeFeat(featSnap.exists ? JSON.parse(featSnap.get('payload') || '{}') : {});
+        // 読んだ時点の最新の分も含めて、消す形の鍵を集める
+        keys = [...new Set([...knownKeys, ...Object.keys(f.items), ...p.recs.map(keyOf)])].filter((k) => /^\d{14}$/.test(k));
+        p.recs = [];
+        f.items = {};
+        tx.set(docRef, { payload: JSON.stringify(p), updatedAt: Date.now() });
+        tx.set(featRef, { payload: JSON.stringify(f), updatedAt: Date.now() });
+      });
+      // 消している間にスマホから新しい記録・形が届いていたら、その形は消さない
+      try {
+        const [snapNow, featNow] = await Promise.all([docRef.get(), featRef.get()]);
+        const recKeys = new Set(normalize(snapNow.exists ? JSON.parse(snapNow.get('payload') || '{}') : {}).recs.map(keyOf));
+        const featKeys = new Set(Object.keys(normalizeFeat(featNow.exists ? JSON.parse(featNow.get('payload') || '{}') : {}).items));
+        keys = keys.filter((k) => !recKeys.has(k) && !featKeys.has(k));
+      } catch (e) {
+        console.warn('消す前の再確認ができませんでした', e);
+      }
+      // 形の文書は数が多いことがあるので、まとめて少しずつ消す
+      let failed = 0;
+      for (let i = 0; i < keys.length; i += 400) {
+        const chunk = keys.slice(i, i + 400);
+        try {
+          const batch = firebase.firestore().batch();
+          for (const k of chunk) batch.delete(curveRef(k));
+          await batch.commit();
+        } catch (e) {
+          console.warn('充電の形を消せませんでした', e);
+          failed += chunk.length;
+        }
+      }
+      selected = null;
+      curveOpen = null;
+      sdRows = [];
+      if (failed) { setStatus(`記録と指標は消しましたが、充電の形 ${failed} 件を消せませんでした`, 'error'); return; }
+    }
+    selected = null;
+    curveOpen = null;
+    sdRows = [];
+    if (DEMO) render();
+    setStatus('記録・指標・充電の形を全部消しました' + (DEMO ? '(見本)' : ''), 'ok');
+  } catch (e) {
+    console.warn('記録を全部消せませんでした', e);
+    setStatus('記録を全部消せませんでした', 'error');
+  }
+}
 
 document.addEventListener('click', (e) => {
   const dot = e.target.closest('circle[data-no]');
@@ -590,32 +883,16 @@ document.addEventListener('click', (e) => {
   const act = btn.dataset.act;
   if (act === 'close') { selected = null; curveOpen = null; render(); }
   if (act === 'clearAll') {
-    // 記録をすべて消して始め直す(メモ・生産年は残す)。本体の記録は本体で消す(消した記録の印は付けないので、同じ記録がまた届けば入る)
-    if (!confirm(`バッテリーラボの記録 ${data.recs.length} 件を全部消しますか？元に戻せません(メモ・生産年は残します)。`)) return;
-    selected = null;
-    update((p) => { p.recs = []; }, '記録を全部消しました');
+    if (!confirm(`バッテリーラボの記録 ${data.recs.length} 件と、充電の形・指標を全部消しますか？元に戻せません(メモ・生産年は残します)。`)) return;
+    clearAllRecords();
   }
   if (act === 'memo') {
     const no = selected, text = $('memo-input').value.trim().slice(0, 60);
     update((p) => { if (text) p.memos[no] = text; else delete p.memos[no]; }, 'メモを保存しました');
   }
   if (act === 'del') {
-    const sig = btn.dataset.sig;
     if (!confirm('この記録を消しますか？元に戻せません(バッテリーラボに二度と登録されません)。')) return;
-    const r = data.recs.find((x) => BL.recordSig(x) === sig);
-    update((p) => {
-      p.recs = p.recs.filter((x) => BL.recordSig(x) !== sig);
-      if (!p.deleted.includes(sig)) p.deleted.push(sig);
-    }, '記録を消しました');
-    const key = r ? keyOf(r) : '';
-    if (key && feat.items[key]) {
-      // 同じ日時のほかの記録がなければ、その形と指標も消す
-      if (!data.recs.some((x) => x !== r && keyOf(x) === key)) {
-        delCurve(key).catch((e) => console.warn(e));
-        updateFeat((p) => { delete p.items[key]; });
-        if (curveOpen && curveOpen.key === key) curveOpen = null;
-      }
-    }
+    deleteRecord(btn.dataset.sig);
   }
   if (act === 'curve') {
     const key = btn.dataset.key;

@@ -13,7 +13,8 @@
 
   // curve = {lines:[...], ...} → {..., rows, irFrom, head, jump, stop, ir, rest, end}
   function fromLines(curve) {
-    const out = { ...curve, rows: [], ir: [], rest: [], head: null, jump: null, stop: null, end: '' };
+    const src = curve && typeof curve === 'object' && !Array.isArray(curve) ? curve : {};
+    const out = { ...src, rows: [], ir: [], rest: [], head: null, jump: null, stop: null, end: '' };
     for (const line of Array.isArray(curve && curve.lines) ? curve.lines : []) {
       if (typeof line !== 'string') continue;
       const f = line.split(',');
@@ -67,8 +68,9 @@
   //   すぐの分 = 2A の最後の電圧 − 0.5A の最初の電圧、遅れの分 = 0.5A の最初 − 0.5A の最後(を電流の差で割る)
   function irSplit(ir) {
     const fast = [], slow = [];
+    const all = (Array.isArray(ir) ? ir : []).filter((r) => Array.isArray(r) && r.slice(0, 5).every((x) => Number.isFinite(x)));
     for (const k of [0, 1, 2]) {
-      const rows = ir.filter((r) => r[3] === k);
+      const rows = all.filter((r) => r[3] === k);
       const at = rows.findIndex((r, i) => i > 0 && r[4] === 0 && rows[i - 1][4] === 1);
       if (at < 0) continue;
       const hi = rows[at - 1];
@@ -85,15 +87,17 @@
   // 本体の形だけから出せる指標(休ませた電圧・内部抵抗の分け方・上がり方)
   function devFeatures(dev) {
     const f = {};
-    if (!dev) return f;
-    const at = (s) => { const r = dev.rest.find((x) => x[0] === s); return r ? r[1] : null; };
+    if (!dev || typeof dev !== 'object') return f;
+    // 壊れた形(rest / ir がない・行が配列でない)でも画面全体を落とさない
+    const rest = (Array.isArray(dev.rest) ? dev.rest : []).filter((x) => Array.isArray(x) && Number.isFinite(x[0]) && Number.isFinite(x[1]));
+    const at = (s) => { const r = rest.find((x) => x[0] === s); return r ? r[1] : null; };
     const r0 = at(0), r60 = at(60), r120 = at(120);
     if (r0 !== null) f.rest0Mv = r1(r0);
     if (r0 !== null && r60 !== null) f.restDrop60Mv = r1(r0 - r60);
     if (r0 !== null && r120 !== null) f.restDrop120Mv = r1(r0 - r120);
-    if (dev.end) f.restEnd = dev.end;
-    if (dev.ir.length) Object.assign(f, irSplit(dev.ir));
-    if (dev.jump && dev.jump.v0Mv !== null && dev.jump.v2aMv !== null) f.jumpMv = r1(dev.jump.v2aMv - dev.jump.v0Mv, 0);
+    if (typeof dev.end === 'string' && dev.end) f.restEnd = dev.end;
+    if (Array.isArray(dev.ir) && dev.ir.length) Object.assign(f, irSplit(dev.ir));
+    if (dev.jump && Number.isFinite(dev.jump.v0Mv) && Number.isFinite(dev.jump.v2aMv)) f.jumpMv = r1(dev.jump.v2aMv - dev.jump.v0Mv, 0);
     return f;
   }
 
