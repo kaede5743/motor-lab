@@ -67,3 +67,17 @@ test('寿命の見張り: 一番良かった回 → 最新の落ちが線以上�
   assert.equal(lifeCheck([m(15000)], 5), null);                 // 1回だけは見ない
   assert.equal(lifeCheck([], 5), null);
 });
+
+test('目安: 一番良かった回が手入力でも、負荷L・H と落ち率は一番良かった ver 2 の回から出す', () => {
+  const g = guideStats([{ entries: [
+    m(16000, { rpmL: '16600', rpmH: '15400' }),                              // ver 2
+    { rpm: '17000', rpmL: '99999', rpmH: '99999', rpmNl: '29000', w: '7.00' },   // 後日の手入力(ver なし)が一番高い
+  ] }]);
+  assert.equal(g.rpmL.avg, 16600);
+  assert.equal(g.rpmH.avg, 15400);
+  assert.ok(Math.abs(g.drop.avg - 15400 / 16600 * 100) < 1e-9);
+  assert.equal(g.rpmNl.avg, 29000);   // 無負荷・電力は一番良かった回のまま
+  // ver は文字 "2" でもよい(combo_math.js・balance.js と同じ)
+  const g2 = guideStats([{ entries: [{ ver: '2', rpm: '16000', rpmL: '16600', rpmH: '15400' }] }]);
+  assert.equal(g2.rpmL.avg, 16600);
+});

@@ -1,9 +1,13 @@
 // 目安の欄: 今いるモーターと引退したモーターを合わせて、機種ごとに「だいたいこれぐらい」を出す。点数には使わない。
 // 1台の値は、その台の計測のうち負荷時回転数が一番高い回(一番調子の良かった回)。引退した台の最新は寿命の値なので使わない。
+// 負荷L・H と落ち率は ver 2 の回だけの値なので、一番良かった回が手入力(ver なし)でも、
+// 一番良かった ver 2 の回があればそちらから出す(後日の手入力で目安から消えない)。
 // 項目ごとに 平均・だいたいの範囲(真ん中の半分 = 25%〜75%、PERCENTILE.INC)・台数。値が 1台も無い項目は null。
 // 入力 motors = [{entries: [古い→新しい], retired: true/false}]。ブラウザでは window.MotorGuide、node では module.exports
 (function (root) {
   const num = (s) => { const n = parseFloat(s); return Number.isFinite(n) && n > 0 ? n : 0; };
+  // ver 2 の判定は combo_math.js・balance.js と同じ(数 2 と文字 "2" の両方)
+  const isVer2 = (e) => !!e && (e.ver === 2 || e.ver === '2');
 
   function quantile(sorted, q) {
     const pos = (sorted.length - 1) * q, i = Math.floor(pos), f = pos - i;
@@ -27,10 +31,11 @@
       const list = (mo && Array.isArray(mo.entries) ? mo.entries : []).filter((e) => e && num(e.rpm) > 0);
       const p = peakOf(list);
       if (!p) return;
-      const l = num(p.rpmL), h = num(p.rpmH);
-      if (p.ver === 2 && l > 0) v.rpmL.push(l);
-      if (p.ver === 2 && h > 0) v.rpmH.push(h);
-      if (p.ver === 2 && l > 0 && h > 0) v.drop.push(h / l * 100);
+      const p2 = peakOf(list.filter(isVer2));   // 一番良かった ver 2 の回(負荷L・H・落ち率はこちら)
+      const l = p2 ? num(p2.rpmL) : 0, h = p2 ? num(p2.rpmH) : 0;
+      if (l > 0) v.rpmL.push(l);
+      if (h > 0) v.rpmH.push(h);
+      if (l > 0 && h > 0) v.drop.push(h / l * 100);
       if (num(p.rpmNl) > 0) v.rpmNl.push(num(p.rpmNl));
       if (num(p.w) > 0) v.w.push(num(p.w));
       if (list.length >= 2) v.growth.push((num(p.rpm) - num(list[0].rpm)) / num(list[0].rpm) * 100);

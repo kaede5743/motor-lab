@@ -7,7 +7,9 @@
 // 基準(速さ・粘り・効率)は登録されている個体の最低〜最高から自動で決める(autoRef)。
 // 基準を超えれば満点・下回れば 0 点で止める。値が無い項目は 50 点。基準が無い機種は点を出さない。
 // 点は分数のまま正確に足して四捨五入(ちょうど .5 は切り上げ)。分母の積が大きいので BigInt で計算する。
-// 入れるのは負荷L・H の形(ver 2)の行だけ。ブラウザでは window.MotorBalance、node では module.exports
+// 入れるのは負荷L・H の形(ver 2)の行だけ。同じ番号の計測が複数あれば、一番新しい ver 2 の回を使う
+// (後日に手入力(ver なし)を足しても、過去の ver 2 計測で点が出るままにする)。
+// ブラウザでは window.MotorBalance、node では module.exports
 (function (root) {
   const WI = [50n, 20n, 20n, 10n];   // 重み(合計 100)
   const Q = 10000;                   // 粘り・ばらつきの細かさ(本体の表と同じ ×10000)
@@ -36,10 +38,13 @@
     return { pl: p(e.vL, e.iL, e.wL), ph: p(e.vH, e.iH, e.wH) };
   }
 
+  // ver 2 の判定は combo_math.js・guide.js と同じ(数 2 と文字 "2" の両方)
+  const isVer2 = (e) => !!e && (e.ver === 2 || e.ver === '2');
+
   // 行の4項目(本体の measBalOf と同じ: 回転数は整数、電流・電圧は小数2桁にそろえて整数だけで出す。
   // 値が無い項目は 0)。ver 2 でない・回転数の無い行は null
   function balOf(e) {
-    if (!e || e.ver !== 2) return null;
+    if (!isVer2(e)) return null;
     const rpm = Math.round(num(e.rpm));
     if (!rpm) return null;
     const l = Math.round(num(e.rpmL)), h = Math.round(num(e.rpmH));
@@ -51,6 +56,22 @@
     const drop = l > 0 && h > 0 ? divRound(h * 10000, l) : 0;
     const cv = Math.round(Math.max(num(e.cvL), num(e.cvH)) * Q);
     return { rpm, drop: Math.min(drop, 65535) / Q, eff: Math.min(eff, 65535), cv: cv / Q };
+  }
+
+  // 番号ごとに一番新しい、点の出せる ver 2 の計測だけに絞る(同日なら後ろの行)。
+  // 番号の無い行はそのまま。手入力(ver なし)や回転数の無い ver 2 は、過去の ver 2 を消さない
+  function latestVer2(entries) {
+    const by = new Map();
+    const noNo = [];
+    (entries || []).forEach((e, idx) => {
+      if (!balOf(e)) return;
+      if (!e.no) { noNo.push(e); return; }
+      const cur = by.get(e.no);
+      const later = !cur || (e.date || '') > (cur.e.date || '')
+        || ((e.date || '') === (cur.e.date || '') && idx > cur.idx);
+      if (later) by.set(e.no, { e, idx });
+    });
+    return [...noNo, ...[...by.values()].map((x) => x.e)];
   }
 
   // 値 v を lo〜hi で 分子/分母 に(値が無ければ 1/2)
@@ -76,14 +97,13 @@
     return { score, parts: { speed: s, drop: d, eff: e, stab: t } };
   }
 
-  // entries = 番号ごとの最後の計測、ref = その種類の基準。返り値 Map(no → {score, rank, total, parts})。
-  // 基準が無い・不正なら空の Map
+  // entries = 計測の一覧(同じ番号が複数あれば一番新しい ver 2 の回)、ref = その種類の基準。
+  // 返り値 Map(no → {score, rank, total, parts})。基準が無い・不正なら空の Map
   function balanceScores(entries, ref) {
     const map = new Map();
     if (!refOk(ref)) return map;
-    const out = (entries || [])
-      .map((e) => ({ no: e && e.no, b: balOf(e) }))
-      .filter((x) => x.b)
+    const out = latestVer2(entries)
+      .map((e) => ({ no: e.no, b: balOf(e) }))
       .map((x) => ({ no: x.no, rpm: x.b.rpm, ...scoreOne(x.b, ref) }));
     for (const r of out) {
       const better = out.filter((o) => o !== r && (o.score > r.score || (o.score === r.score && o.rpm > r.rpm))).length;
@@ -93,10 +113,11 @@
   }
 
   // 登録されている計測から基準を自動で決める: 速さ・粘り・効率それぞれ、いちばん低い個体を 0 点、いちばん高い個体を満点。
-  // entries = 番号ごとの最後の計測。速さ・効率の値の違う負荷L・H の計測が 2 本以上ないときは null。
+  // entries = 計測の一覧(同じ番号が複数あれば一番新しい ver 2 の回)。
+  // 速さ・効率の値の違う負荷L・H の計測が 2 本以上ないときは null。
   // 粘りだけ値がそろわない(2 本未満・全部同じ)ときは粘りの基準を付けない(85%〜100% になる)
   function autoRef(entries) {
-    const bals = (entries || []).map(balOf).filter(Boolean);
+    const bals = latestVer2(entries).map(balOf);
     const rpms = bals.map((b) => Math.round(b.rpm)).filter((v) => v > 0);
     const effs = bals.map((b) => Math.round(b.eff)).filter((v) => v > 0);
     if (rpms.length < 2 || effs.length < 2) return null;
@@ -134,7 +155,7 @@
     return xs.length >= 2 ? { s: xs.reduce((a, b) => a + b, 0), n: xs.length } : null;
   }
   function newStats(entries) {
-    const rows = (entries || []).filter((e) => balOf(e));
+    const rows = latestVer2(entries);
     if (rows.length < 2) return null;
     return { rows, l: sumOf(rows, rpmLOf), h: sumOf(rows, rpmHOf), p: sumOf(rows, power2Of) };
   }
@@ -161,7 +182,7 @@
     const [n, d] = powerFrac(p, { s: avg, n: 1 });
     return n / d;
   }
-  // entries = 番号ごとの最新の計測。Map(no → {score, rank, total, parts: {l, h, power, stab}})
+  // entries = 計測の一覧(同じ番号が複数あれば一番新しい ver 2 の回)。Map(no → {score, rank, total, parts: {l, h, power, stab}})
   function newScores(entries) {
     const map = new Map();
     const st = newStats(entries);
