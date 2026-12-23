@@ -3,7 +3,7 @@
 // 記録 r = {no, dt:"YYYY-MM-DD HH:MM:SS", mah, ir(mΩ|null), tc(℃|null), why}
 (function (root) {
   const T_REF = 25;
-  const T_WIN = 10;          // 25±10℃ の外の回は値に使わない
+  const T_MIN = 10, T_MAX = 35;   // 10〜35℃ の外の回は値に使わない(2026-12-23 下限 15 → 10。冬の部屋は 15℃ に届かない。本体の CELL_T_MIN / CELL_T_MAX と同じ)
   const SLOPE_DEF = 0.5;     // mΩ/℃(記録が足りないときの決まった値)
   const SLOPE_MAX = 3;
   const SLOPE_MIN_N = 6;
@@ -18,9 +18,9 @@
   const peakStop = (r) => isRec(r) && r.why === 'PEAK';
   // 比べられる回: ピークか測るだけ(RE)・怪しい印なし・測れた(本体の cellComparable と同じ)
   const comparable = (r) => isRec(r) && (r.why === 'PEAK' || r.why === 'RE') && !r.sus && hasIr(r);
-  const tempUsable = (r) => hasTemp(r) && hasIr(r) && Math.abs(r.tc - T_REF) <= T_WIN;
+  const tempUsable = (r) => hasTemp(r) && hasIr(r) && r.tc >= T_MIN && r.tc <= T_MAX;
 
-  // 記録 1つの 25℃の値。測れなかった回・25±10℃ の外は null。温度のない記録はそのままの値
+  // 記録 1つの 25℃の値。測れなかった回・10〜35℃ の外は null。温度のない記録はそのままの値
   function irAt25(r, slope) {
     if (!hasIr(r)) return null;
     if (!hasTemp(r)) return r.ir;
@@ -54,6 +54,7 @@
 
   // 電池ごとのまとめ(番号順)。val = 比べられる最新の回の 25℃の値、first = 比べられる最初の回、
   // change = val − first(比べられる回が 2回以上のとき)。valDt = val の回の日時
+  // skip = 最新の回が温度だけの理由で使えないとき {tc, cold}(一覧に理由を出す)。使えていれば null
   function summarize(recs, slope) {
     const by = new Map();
     // 壊れた記録(null・番号なし)が混ざっても画面全体が落ちないように外す
@@ -73,6 +74,7 @@
         val: lastOk ? lastOk.v : null, valDt: lastOk ? lastOk.r.dt : null,
         first: ok.length ? ok[0].v : null,
         change: ok.length >= 2 ? lastOk.v - ok[0].v : null,
+        skip: comparable(last) && hasTemp(last) && !tempUsable(last) ? { tc: last.tc, cold: last.tc < T_MIN } : null,
       });
     }
     return out.sort((a, b) => a.no - b.no);
@@ -142,7 +144,7 @@
     return `${x.dt}|${x.mah}|${ir}`;
   }
 
-  const api = { comparable, yearOfMemo, peakStop, T_REF, T_WIN, SLOPE_DEF, irAt25, tempSlope, summarize, pairs, recordSig, recordSigOld };
+  const api = { comparable, yearOfMemo, peakStop, T_REF, T_MIN, T_MAX, SLOPE_DEF, irAt25, tempSlope, summarize, pairs, recordSig, recordSigOld };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.BatteryLab = api;
 })(typeof window !== 'undefined' ? window : this);
