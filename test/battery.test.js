@@ -1,12 +1,29 @@
 // バッテリーラボの計算のテスト。node --test test/battery.test.js
-// 本体 test/battery_cell_math_test.cpp と同じ考え方(25±10℃・直近5回の最小・傾きは 0〜3)
+// 本体 test/battery_cell_math_test.cpp と同じ考え方(10〜35℃・直近5回の最小・傾きは 0〜3)
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { irAt25, tempSlope, summarize, pairs, recordSig, recordSigOld, yearOfMemo, SLOPE_DEF } = require('../battery.js');
 
 const r = (no, day, ir, tc = null, mah = 300) => ({ no, dt: `2026-11-${String(day).padStart(2, '0')} 10:00:00`, mah, ir, tc, why: 'PEAK' });
 
-test('irAt25: 温度のある回は 25℃に直し、25±10℃ の外・測れなかった回は null', () => {
+test('範囲: 10℃ から 35℃ まで使う(冬の部屋の 14.6℃ も入る)', () => {
+  assert.ok(Math.abs(irAt25(r(1, 1, 84.1, 14.6), 0.5) - 78.9) < 1e-9);
+  assert.equal(irAt25(r(1, 1, 80, 10), 0.5), 72.5);
+  assert.equal(irAt25(r(1, 1, 80, 35), 0.5), 85);
+  assert.equal(irAt25(r(1, 1, 80, 9.9), 0.5), null);
+  assert.equal(irAt25(r(1, 1, 80, 35.1), 0.5), null);
+});
+
+test('summarize: 最新の回が寒すぎ・暑すぎで使えないときは、その温度を skip に出す', () => {
+  const [s] = summarize([r(1, 1, 80, 20), r(1, 2, 84, 8)], 0.5);
+  assert.equal(s.val, 77.5);
+  assert.deepEqual(s.skip, { tc: 8, cold: true });
+  assert.deepEqual(summarize([r(1, 1, 80, 20), r(1, 2, 84, 40)], 0.5)[0].skip, { tc: 40, cold: false });
+  assert.equal(summarize([r(1, 1, 84, 8), r(1, 2, 80, 20)], 0.5)[0].skip, null);   // 新しい回が使えていれば出さない
+  assert.equal(summarize([r(1, 1, 80, 20), r(1, 2, 84)], 0.5)[0].skip, null);       // 温度なしは使える
+});
+
+test('irAt25: 温度のある回は 25℃に直し、10〜35℃ の外・測れなかった回は null', () => {
   assert.equal(irAt25(r(1, 1, 117.6, 29.9), 0.5), 117.6 + 0.5 * 4.9);
   assert.equal(irAt25(r(1, 1, 40), 0.5), 40);
   assert.equal(irAt25(r(1, 1, 40, 36), 0.5), null);
