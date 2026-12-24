@@ -1,4 +1,4 @@
-// 組み合わせラボの計算(DOM・Firestore を触らない)。
+// マッチングラボの計算(DOM・Firestore を触らない)。
 // 設計 KaedeSystem docs/superpowers/specs/2026-12-13-motor-battery-combo-design.md。
 // モーターを 1個選ぶと、電池ペアごとに「出だし(パンチ)」「続けて(伸び)」の負荷時回転数を予想し、
 // 上位 3ペア(電池がかぶらない)とギヤ比ごとの km/h を出す。

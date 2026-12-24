@@ -1,4 +1,4 @@
-// 組み合わせラボの計算(combo_math.js)のテスト
+// マッチングラボの計算(combo_math.js)のテスト
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const C = require('../combo_math.js');

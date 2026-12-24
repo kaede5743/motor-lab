@@ -966,7 +966,7 @@
         <button type="button" class="ranking-open-btn" id="share-open-btn" style="display:none;">SNS投稿用を作成</button>
         <button type="button" class="ranking-open-btn" id="device-key-btn" style="display:none;">本体の送信キー</button>
         <a class="ranking-open-btn" id="battery-lab-link" href="battery.html" style="display:none;text-decoration:none;">バッテリーラボ</a>
-        <a class="ranking-open-btn" id="combo-lab-link" href="combo.html" style="display:none;text-decoration:none;">組み合わせ</a>
+        <a class="ranking-open-btn" id="combo-lab-link" href="combo.html" style="display:none;text-decoration:none;">マッチングラボ</a>
       </div>
     </div>
 
@@ -3500,7 +3500,7 @@ function applyEditPermissionUI(){
   shareOpenBtn.style.display = canEdit ? '' : 'none';
   deviceKeyBtn.style.display = canEdit ? '' : 'none';
   document.getElementById('battery-lab-link').style.display = canEdit ? '' : 'none';   // バッテリーラボはマスターだけ
-  document.getElementById('combo-lab-link').style.display = canEdit ? '' : 'none';     // 組み合わせラボもマスターだけ
+  document.getElementById('combo-lab-link').style.display = canEdit ? '' : 'none';     // マッチングラボもマスターだけ
 }
 
 function unlockApp(user, master){
